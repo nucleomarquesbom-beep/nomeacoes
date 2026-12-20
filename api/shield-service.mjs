@@ -176,7 +176,12 @@ function zeroZeroLogoUrls(html, pageUrl, teamPageUrl = '') {
 }
 
 async function resolveZeroZero(team) {
-  // O ZeroZero bloqueia pedidos automatizados provenientes do servidor.\n  // Não tentamos ultrapassar essa recusa; usamos apenas URLs já verificadas\n  // no catálogo local e, para novas equipas, a fonte institucional FPF.\n  throw new Error('ZEROZERO_AUTOMATED_ACCESS_UNAVAILABLE');\n\n  // Procurar pelo nome limpo: o ZeroZero não usa SAD, SDUQ, OAF ou B.
+  // O ZeroZero bloqueia pedidos automatizados provenientes do servidor.
+  // Não tentamos ultrapassar essa recusa; usamos apenas URLs já verificadas
+  // no catálogo local e, para novas equipas, a fonte institucional FPF.
+  throw new Error('ZEROZERO_AUTOMATED_ACCESS_UNAVAILABLE');
+
+  // Procurar pelo nome limpo: o ZeroZero não usa SAD, SDUQ, OAF ou B.
   const lookupName = clean(teamLookupName(team));
   if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
 
