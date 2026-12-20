@@ -610,53 +610,11 @@ async function loadIdentity() {
 function personUrls(name) {
   const base = safeFile(name);
 
-  const variants = [...new Set([
-    base,
-    base.toLowerCase(),
-    base.toUpperCase(),
-    base.replace(
-      /\b\w/g,
-      c => c.toUpperCase()
-    )
-  ])];
-
-  const urls = [];
-
-  /*
-   * A versão recortada tem prioridade absoluta.
-   * Se já existir, nunca voltamos a usar a fotografia
-   * original durante a composição.
-   */
-  for (const f of variants) {
-    for (const ext of [
-      'webp',
-      'png',
-      'jpg',
-      'jpeg'
-    ]) {
-      urls.push(
-        `/fotografias/recortadas/${encodeURIComponent(f)}.${ext}`
-      );
-    }
-  }
-
-  /*
-   * Compatibilidade com a biblioteca antiga.
-   */
-  for (const f of variants) {
-    for (const ext of [
-      'jpg',
-      'jpeg',
-      'png',
-      'webp'
-    ]) {
-      urls.push(
-        `/fotografias/${encodeURIComponent(f)}.${ext}`
-      );
-    }
-  }
-
-  return urls;
+  // A biblioteca atual guarda fotografias diretamente em /fotografias.
+  // Não procurar numa pasta "recortadas" que não existe no repositório.
+  return ['jpg', 'jpeg', 'png', 'webp'].map(
+    ext => `/fotografias/${encodeURIComponent(base)}.${ext}`
+  );
 }
 
 async function personImage(name) {
