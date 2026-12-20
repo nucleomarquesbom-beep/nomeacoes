@@ -131,7 +131,7 @@ async function resolveZeroZero(team) {
     try {
       const searchUrl = `${ZEROZERO}/pesquisa?search_txt=${encodeURIComponent(searchName)}`;
       const search = await fetchText(searchUrl, 8000);
-      for (const item of extractLinks(search, ZEROZERO, /\\/equipa\\//i)) {
+      for (const item of extractLinks(search, ZEROZERO, /\/equipa\//i)) {
         const slug = (() => { try { return decodeURIComponent(new URL(item.url).pathname.split('/').filter(Boolean).pop() || '').replace(/-/g, ' '); } catch { return ''; } })();
         const score = Math.max(scoreName(team, item.name), scoreName(team, slug));
         const old = candidatesByUrl.get(item.url);
@@ -153,7 +153,7 @@ async function resolveZeroZero(team) {
       const images = imageCandidates(html, candidate.url, candidate.name || team);
       // Preferir o logótipo oficial do diretório de equipas; não devolver
       // fotografias, banners ou imagens genéricas apenas por serem imagens.
-      const logo = images.find(x => /\\/img\\/logos\\/equipas\\//i.test(x.url)) ||
+      const logo = images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
         images.find(x => x.score >= 1200 && /logo|escudo|badge|team/i.test(x.url));
       if (logo) return {
         imageUrl: logo.url,
