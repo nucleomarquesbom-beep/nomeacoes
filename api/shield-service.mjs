@@ -67,7 +67,7 @@ async function findLocal(team) {
   const files = await fs.readdir(directory).catch(() => []);
   const preferred = club ? [club.escudoLocal, club.logoLocal].filter(Boolean)
     .map(value => path.basename(String(value).split('?')[0])) : [];
-  const candidates = [...preferred, ...files.filter(file => /\\.(png|jpe?g|webp|svg)$/i.test(file))];
+  const candidates = [...preferred, ...files.filter(file => /\.(png|jpe?g|webp|svg)$/i.test(file))];
   const match = candidates.find(file => files.includes(file) &&
     normalize(path.parse(file).name) === wanted);
   if (!match) return null;
