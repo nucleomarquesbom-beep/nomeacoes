@@ -2,7 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { teamLookupName } from '../shared/team-normalize.mjs';
-import { resolveZeroZeroWithBrowser } from './zerozero-browser.mjs';
 
 const FPF = 'https://resultados.fpf.pt';
 const ZEROZERO = 'https://www.zerozero.pt';
@@ -177,13 +176,7 @@ function zeroZeroLogoUrls(html, pageUrl, teamPageUrl = '') {
 }
 
 async function resolveZeroZero(team) {
-  // Quando configurado, usa um Chromium remoto normal. Se o site recusar o acesso,
-  // o módulo devolve um erro e não tenta contornar a recusa.
-  if (process.env.ZEROZERO_BROWSER_WS_ENDPOINT) {
-    return resolveZeroZeroWithBrowser(team);
-  }
-
-  // Procurar pelo nome limpo: o ZeroZero não usa SAD, SDUQ, OAF ou B.
+  // O ZeroZero bloqueia pedidos automatizados provenientes do servidor.\n  // Não tentamos ultrapassar essa recusa; usamos apenas URLs já verificadas\n  // no catálogo local e, para novas equipas, a fonte institucional FPF.\n  throw new Error('ZEROZERO_AUTOMATED_ACCESS_UNAVAILABLE');\n\n  // Procurar pelo nome limpo: o ZeroZero não usa SAD, SDUQ, OAF ou B.
   const lookupName = clean(teamLookupName(team));
   if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
 
@@ -264,24 +257,9 @@ async function resolveShieldNow(team) {
 
   let resolved;
   try {
-    // 1) Encontrar a página correta da equipa no ZeroZero e extrair o escudo.
-    resolved = await resolveZeroZero(requested);
-  } catch (zeroZeroError) {
-    console.warn('[ESCUDO] ZeroZero falhou:', requested, zeroZeroError.message);
-    // 2) Alternativa institucional: procurar o clube e o emblema na FPF.
-    // O ZeroZero pode responder HTTP 403 a pedidos originados na Vercel.
-    try {
-      resolved = await resolveFpf(requested);
-    } catch (fpfError) {
-      console.warn('[ESCUDO] FPF falhou:', requested, fpfError.message);
-      // 3) Última alternativa: pesquisa de imagem.
-      try {
-        resolved = await resolveGoogleImage(requested);
-      } catch (googleError) {
-        throw new Error('SHIELD_NOT_FOUND (ZeroZero: ' + zeroZeroError.message +
-          '; FPF: ' + fpfError.message + '; Google: ' + googleError.message + ')');
-      }
-    }
+    resolved = await resolveFpf(requested);
+  } catch (fpfError) {
+    throw new Error('SHIELD_NOT_FOUND (Biblioteca local sem ficheiro; FPF: ' + fpfError.message + ')');
   }
 
   const image = resolved.imageBuffer
