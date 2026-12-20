@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { teamLookupName } from '../shared/team-normalize.mjs';
+import { resolveZeroZeroWithBrowser } from './zerozero-browser.mjs';
 
 const FPF = 'https://resultados.fpf.pt';
 const ZEROZERO = 'https://www.zerozero.pt';
@@ -176,6 +177,12 @@ function zeroZeroLogoUrls(html, pageUrl, teamPageUrl = '') {
 }
 
 async function resolveZeroZero(team) {
+  // Quando configurado, usa um Chromium remoto normal. Se o site recusar o acesso,
+  // o módulo devolve um erro e não tenta contornar a recusa.
+  if (process.env.ZEROZERO_BROWSER_WS_ENDPOINT) {
+    return resolveZeroZeroWithBrowser(team);
+  }
+
   // Procurar pelo nome limpo: o ZeroZero não usa SAD, SDUQ, OAF ou B.
   const lookupName = clean(teamLookupName(team));
   if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
@@ -277,7 +284,9 @@ async function resolveShieldNow(team) {
     }
   }
 
-  const image = await downloadImage(resolved.imageUrl, resolved.pageUrl);
+  const image = resolved.imageBuffer
+    ? { mime: resolved.imageMime, buffer: resolved.imageBuffer }
+    : await downloadImage(resolved.imageUrl, resolved.pageUrl);
   return {
     ok: true, team: requested, resolvedName: resolved.name,
     imageDataUrl: `data:${image.mime};base64,${image.buffer.toString('base64')}`,
