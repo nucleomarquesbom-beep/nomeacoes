@@ -217,6 +217,44 @@ async function resolveZeroZero(team) {
   throw new Error('ZEROZERO_TEAM_PAGE_OR_SHIELD_NOT_FOUND');
 }
 
+
+async function resolveWikidata(team) {
+  const lookupName = clean(teamLookupName(team));
+  if (!lookupName) throw new Error('WIKIDATA_EMPTY_TEAM_NAME');
+  const endpoint = 'https://www.wikidata.org/w/api.php';
+  const searchUrl = endpoint + '?action=wbsearchentities&search=' + encodeURIComponent(lookupName) +
+    '&language=pt&uselang=pt&format=json&limit=8&origin=*';
+  const searchResponse = await fetch(searchUrl, { headers: { 'User-Agent': 'NomeacoesNucleo/1.0 (club badge lookup; contact: public project)' }, signal: AbortSignal.timeout(10000) });
+  if (!searchResponse.ok) throw new Error('WIKIDATA_SEARCH_HTTP_' + searchResponse.status);
+  const searchData = await searchResponse.json();
+  const entities = (searchData.search || []).map(item => ({
+    id: item.id, label: item.label || '', description: item.description || '',
+    score: Math.max(scoreName(lookupName, item.label), scoreName(lookupName, item.description) - 1000)
+  })).filter(item => item.score >= 2000).sort((a,b) => b.score-a.score);
+  for (const entity of entities.slice(0, 5)) {
+    const detailsUrl = endpoint + '?action=wbgetentities&ids=' + encodeURIComponent(entity.id) +
+      '&props=claims&format=json&origin=*';
+    const detailsResponse = await fetch(detailsUrl, { headers: { 'User-Agent': 'NomeacoesNucleo/1.0 (club badge lookup)' }, signal: AbortSignal.timeout(10000) });
+    if (!detailsResponse.ok) continue;
+    const details = await detailsResponse.json();
+    const claims = details.entities?.[entity.id]?.claims || {};
+    const fileName = claims.P154?.[0]?.mainsnak?.datavalue?.value ||
+      claims.P94?.[0]?.mainsnak?.datavalue?.value || '';
+    if (!fileName || typeof fileName !== 'string') continue;
+    const imageUrl = 'https://commons.wikimedia.org/wiki/Special:FilePath/' + encodeURIComponent(fileName.replace(/ /g, '_')) + '?width=512';
+    try {
+      const image = await downloadImage(imageUrl, 'https://www.wikidata.org/');
+      if (image.buffer.length < 500) continue;
+      return { imageUrl, imageBuffer: image.buffer, imageMime: image.mime,
+        pageUrl: 'https://www.wikidata.org/wiki/' + entity.id,
+        name: entity.label || lookupName, source: 'Wikidata/Wikimedia Commons' };
+    } catch (error) {
+      console.warn('[WIKIDATA] emblema rejeitado:', entity.id, error.message);
+    }
+  }
+  throw new Error('WIKIDATA_CLUB_LOGO_NOT_FOUND');
+}
+
 async function resolveGoogleImage(team) {
   const lookupName = clean(teamLookupName(team));
   const query = lookupName + ' futebol clube escudo logo';
@@ -260,21 +298,32 @@ async function resolveShieldNow(team) {
     imageDataUrl: local.imageDataUrl, source: local.source, cached: false
   };
 
-  let resolved;
-  try {
-    resolved = await resolveFpf(requested);
-  } catch (fpfError) {
-    throw new Error('SHIELD_NOT_FOUND (Biblioteca local sem ficheiro; FPF: ' + fpfError.message + ')');
+  const attempts = [
+    ['ZeroZero', () => resolveZeroZero(requested)],
+    ['Wikidata/Wikimedia', () => resolveWikidata(requested)],
+    ['FPF', () => resolveFpf(requested)]
+  ];
+  const failures = [];
+  for (const [provider, resolver] of attempts) {
+    try {
+      const resolved = await resolver();
+      const image = resolved.imageBuffer
+        ? { mime: resolved.imageMime, buffer: resolved.imageBuffer }
+        : await downloadImage(resolved.imageUrl, resolved.pageUrl);
+      if (!image.mime.startsWith('image/') || image.buffer.length < 500) {
+        throw new Error('IMAGE_VALIDATION_FAILED');
+      }
+      return {
+        ok: true, team: requested, resolvedName: resolved.name,
+        imageDataUrl: `data:${image.mime};base64,${image.buffer.toString('base64')}`,
+        source: resolved.source || provider, pageUrl: resolved.pageUrl, cached: false
+      };
+    } catch (error) {
+      failures.push(provider + ': ' + (error?.message || 'falha'));
+      console.warn('[ESCUDO] fonte indisponível', provider, error?.message || error);
+    }
   }
-
-  const image = resolved.imageBuffer
-    ? { mime: resolved.imageMime, buffer: resolved.imageBuffer }
-    : await downloadImage(resolved.imageUrl, resolved.pageUrl);
-  return {
-    ok: true, team: requested, resolvedName: resolved.name,
-    imageDataUrl: `data:${image.mime};base64,${image.buffer.toString('base64')}`,
-    source: resolved.source, pageUrl: resolved.pageUrl, cached: false
-  };
+  throw new Error('SHIELD_NOT_FOUND (' + failures.join(' | ') + ')');
 }
 
 export async function resolveShield(team) {
