@@ -866,31 +866,25 @@ async function searchRemoteShield(team, timeoutMs = 55000) {
   );
 
   try {
+    // O endpoint devolve o ficheiro de imagem (PNG/JPEG/WebP), não JSON/base64.
     const r = await fetch(
-      `/api/escudo?team=${encodeURIComponent(searchName)}`,
+      `/api/escudo-image?team=${encodeURIComponent(searchName)}`,
       {
-        headers: {
-          'Accept': 'application/json'
-        },
+        headers: { 'Accept': 'image/*' },
         signal: controller.signal
       }
     );
 
     if (!r.ok) {
-      const detail = await r.json().catch(() => ({}));
-      const reason = detail?.error || detail?.message || `HTTP_${r.status}`;
-      state.assets.set('shieldError:' + getTeamKey(searchName), String(reason));
-      console.warn('Escudo não encontrado:', searchName, reason);
+      const reason = `HTTP_${r.status}`;
+      state.assets.set('shieldError:' + getTeamKey(searchName), reason);
+      console.warn('Ficheiro de escudo não encontrado:', searchName, reason);
       return null;
     }
 
-    const data = await r.json();
-    const imageSrc = data?.imageDataUrl || data?.imageUrl;
-
-    if (!imageSrc) {
-      return null;
-    }
-
+    const blob = await r.blob();
+    if (!blob.type.startsWith('image/') || !blob.size) return null;
+    const imageSrc = URL.createObjectURL(blob);
     const img = await tryImage(imageSrc);
 
     if (!img) {
@@ -903,7 +897,7 @@ async function searchRemoteShield(team, timeoutMs = 55000) {
     state.assets.set(assetKey, img);
     state.assets.set(
       'source:' + getTeamKey(searchName),
-      data.source || 'API'
+      r.headers.get('X-Shield-Source') || 'API'
     );
 
     return img;
