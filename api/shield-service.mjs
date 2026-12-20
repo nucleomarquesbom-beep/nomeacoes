@@ -126,51 +126,60 @@ async function resolveFpf(team) {
   return { imageUrl: image.url, pageUrl: club.url, name: club.name, source: 'FPF', associationId: club.associationId };
 }
 async function resolveZeroZero(team) {
-  const searchNames = [...new Set([clean(team), clean(teamLookupName(team))].filter(Boolean))];
-  const candidatesByUrl = new Map();
+  // Procurar pelo nome limpo: o ZeroZero não usa SAD, SDUQ, OAF ou B.
+  const lookupName = clean(teamLookupName(team));
+  if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
 
-  // O ZeroZero é a primeira fonte remota: uma pesquisa direta evita
-  // percorrer as 22 associações da FPF em cada pedido.
-  for (const searchName of searchNames) {
+  const searchUrl = ZEROZERO + '/pesquisa?search_txt=' + encodeURIComponent(lookupName);
+  const html = await fetchText(searchUrl, 10000);
+  const links = extractLinks(html, ZEROZERO, /\/(?:equipa|team|team_club)\//i);
+
+  const candidates = links.map(item => {
+    const slug = (() => {
+      try {
+        const parts = new URL(item.url).pathname.split('/').filter(Boolean);
+        return decodeURIComponent(parts[parts.length - 1] || '').replace(/-\d+$/, '').replace(/-/g, ' ');
+      } catch { return ''; }
+    })();
+    return { ...item, score: Math.max(scoreName(lookupName, item.name), scoreName(lookupName, slug)) };
+  }).filter(item => item.score >= 2000).sort((x, y) => y.score - x.score);
+
+  for (const candidate of candidates.slice(0, 5)) {
+    const page = await fetchText(candidate.url, 10000);
+    const images = imageCandidates(page, candidate.url, lookupName);
+    const logo = images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
+      images.find(x => x.score >= 1800 && /logo|escudo|badge|team/i.test(x.url));
+    if (logo) return {
+      imageUrl: logo.url, pageUrl: candidate.url,
+      name: candidate.name || lookupName, source: 'ZeroZero'
+    };
+  }
+  throw new Error('ZEROZERO_TEAM_PAGE_OR_SHIELD_NOT_FOUND');
+}
+
+async function resolveGoogleImage(team) {
+  const lookupName = clean(teamLookupName(team));
+  const query = lookupName + ' futebol clube escudo logo';
+  const searchUrl = 'https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(query);
+  const html = await fetchText(searchUrl, 10000);
+  const images = imageCandidates(html, searchUrl, lookupName);
+  const candidates = images.filter(item => {
     try {
-      const searchUrl = `${ZEROZERO}/pesquisa?search_txt=${encodeURIComponent(searchName)}`;
-      const search = await fetchText(searchUrl, 8000);
-      for (const item of extractLinks(search, ZEROZERO, /\/equipa\//i)) {
-        const slug = (() => { try { return decodeURIComponent(new URL(item.url).pathname.split('/').filter(Boolean).pop() || '').replace(/-/g, ' '); } catch { return ''; } })();
-        const score = Math.max(scoreName(team, item.name), scoreName(team, slug));
-        const old = candidatesByUrl.get(item.url);
-        if (!old || score > old.score) candidatesByUrl.set(item.url, { ...item, score });
-      }
+      const host = new URL(item.url).hostname;
+      return /(^|\.)gstatic\.com$/i.test(host) || /googleusercontent\.com$/i.test(host);
+    } catch { return false; }
+  }).sort((x, y) => y.score - x.score);
+
+  for (const candidate of candidates.slice(0, 8)) {
+    try {
+      const image = await downloadImage(candidate.url, searchUrl);
+      if (image.buffer.length < 1000) continue;
+      return { imageUrl: candidate.url, pageUrl: searchUrl, name: lookupName, source: 'Google Images' };
     } catch (error) {
-      console.warn('[ZEROZERO] pesquisa falhou:', searchName, error.message);
+      console.warn('[GOOGLE IMAGES] imagem rejeitada:', error.message);
     }
   }
-
-  const candidates = [...candidatesByUrl.values()]
-    .filter(item => item.score >= 1500)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 8);
-
-  for (const candidate of candidates) {
-    try {
-      const html = await fetchText(candidate.url, 8000);
-      const images = imageCandidates(html, candidate.url, candidate.name || team);
-      // Preferir o logótipo oficial do diretório de equipas; não devolver
-      // fotografias, banners ou imagens genéricas apenas por serem imagens.
-      const logo = images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
-        images.find(x => x.score >= 1800 && /logo|escudo|badge|team/i.test(x.url)) ||
-        images.find(x => x.score >= 10000 && !/banner|sprite|facebook|instagram/i.test(x.url));
-      if (logo) return {
-        imageUrl: logo.url,
-        pageUrl: candidate.url,
-        name: candidate.name || team,
-        source: 'ZeroZero'
-      };
-    } catch (error) {
-      console.warn('[ZEROZERO]', candidate.url, error.message);
-    }
-  }
-  throw new Error('ZEROZERO_SHIELD_NOT_FOUND');
+  throw new Error('GOOGLE_IMAGE_NOT_FOUND');
 }
 
 async function downloadImage(url, referer) {
@@ -191,21 +200,17 @@ async function resolveShieldNow(team) {
     imageDataUrl: local.imageDataUrl, source: local.source, cached: false
   };
 
-  let resolved, zeroZeroError;
+  let resolved;
   try {
+    // 1) Encontrar a página correta da equipa no ZeroZero e extrair o escudo.
     resolved = await resolveZeroZero(requested);
-  } catch (error) {
-    zeroZeroError = error;
-    console.warn('[ESCUDO] ZeroZero não encontrou', requested, error.message);
-  }
-
-  // A FPF fica como alternativa. Só é consultada quando a pesquisa direta
-  // no ZeroZero não devolve um escudo utilizável.
-  if (!resolved) {
+  } catch (zeroZeroError) {
+    console.warn('[ESCUDO] ZeroZero falhou:', requested, zeroZeroError.message);
+    // 2) Se não encontrar página/escudo, pesquisar no Google Images.
     try {
-      resolved = await resolveFpf(requested);
-    } catch (fpfError) {
-      throw new Error(`SHIELD_NOT_FOUND (ZeroZero: ${zeroZeroError?.message || 'unavailable'}; FPF: ${fpfError.message})`);
+      resolved = await resolveGoogleImage(requested);
+    } catch (googleError) {
+      throw new Error('SHIELD_NOT_FOUND (ZeroZero: ' + zeroZeroError.message + '; Google: ' + googleError.message + ')');
     }
   }
 
