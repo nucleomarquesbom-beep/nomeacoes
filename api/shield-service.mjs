@@ -6,7 +6,7 @@ import { teamLookupName } from '../shared/team-normalize.mjs';
 const FPF = 'https://resultados.fpf.pt';
 const ZEROZERO = 'https://www.zerozero.pt';
 const ASSOCIATION_IDS = Array.from({ length: 22 }, (_, i) => 219 + i);
-const UA = process.env.FPF_USER_AGENT || 'NAF-Marques-Bom-Nomeacoes/5.1';
+const UA = process.env.FPF_USER_AGENT || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const memory = new Map();
 const inFlight = new Map();
 let directoryPromise;
@@ -37,7 +37,7 @@ async function fetchText(url, timeoutMs = 12000) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, { redirect: 'follow', signal: controller.signal,
-      headers: { 'User-Agent': UA, 'Accept-Language': 'pt-PT,pt;q=0.9,en;q=0.8', Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } });
+      headers: { 'User-Agent': UA, 'Accept-Language': 'pt-PT,pt;q=0.9,en-US;q=0.8,en;q=0.7', Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8', Referer: new URL(url).origin + '/', 'Upgrade-Insecure-Requests': '1', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'same-origin' } });
     if (!response.ok) throw new Error('HTTP_' + response.status);
     return await response.text();
   } finally { clearTimeout(timer); }
@@ -107,6 +107,20 @@ function readAttrs(tag) {
     .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'");
   return attrs;
 }
+function openGraphImage(html, pageUrl) {
+  // O ZeroZero publica o emblema no metadado Open Graph.
+  // Lemos os atributos independentemente da sua ordem no HTML.
+  const tags = String(html || '').match(/<meta\\b[^>]*>/gi) || [];
+  for (const tag of tags) {
+    const attrs = readAttrs(tag);
+    const property = String(attrs.property || attrs.name || '').toLowerCase();
+    if (property !== 'og:image' && property !== 'twitter:image') continue;
+    const url = absolute(attrs.content || attrs.href || '', pageUrl);
+    if (url && /^https?:\\/\\//i.test(url)) return url;
+  }
+  return null;
+}
+
 function imageCandidates(html, pageUrl, wanted) {
   const out = [], re = /<(?:img|meta)\b[^>]*>/gi; let m;
   while ((m = re.exec(html))) {
@@ -181,11 +195,14 @@ async function resolveZeroZero(team) {
   }).filter(item => item.score >= 2000).sort((x, y) => y.score - x.score);
 
   for (const candidate of candidates.slice(0, 5)) {
-    const page = await fetchText(candidate.url, 10000);
+    const page = await fetchText(candidate.url, 15000);
+    // Prioridade ao og:image: é o endereço direto do escudo publicado na página.
+    const ogImage = openGraphImage(page, candidate.url);
     const images = imageCandidates(page, candidate.url, lookupName);
     const directLogos = zeroZeroLogoUrls(page, candidate.url, candidate.url);
-    const logo = directLogos[0] ||
-      images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
+    const logo = (ogImage ? { url: ogImage, score: 20000 } : null) ||
+      directLogos[0] ||
+      images.find(x => /\\/img\\/logos\\/equipas\\//i.test(x.url)) ||
       images.find(x => x.score >= 1800 && /logo|escudo|badge|team/i.test(x.url));
     if (logo) return {
       imageUrl: logo.url, pageUrl: candidate.url,
@@ -244,11 +261,19 @@ async function resolveShieldNow(team) {
     resolved = await resolveZeroZero(requested);
   } catch (zeroZeroError) {
     console.warn('[ESCUDO] ZeroZero falhou:', requested, zeroZeroError.message);
-    // 2) Se não encontrar página/escudo, pesquisar no Google Images.
+    // 2) Alternativa institucional: procurar o clube e o emblema na FPF.
+    // O ZeroZero pode responder HTTP 403 a pedidos originados na Vercel.
     try {
-      resolved = await resolveGoogleImage(requested);
-    } catch (googleError) {
-      throw new Error('SHIELD_NOT_FOUND (ZeroZero: ' + zeroZeroError.message + '; Google: ' + googleError.message + ')');
+      resolved = await resolveFpf(requested);
+    } catch (fpfError) {
+      console.warn('[ESCUDO] FPF falhou:', requested, fpfError.message);
+      // 3) Última alternativa: pesquisa de imagem.
+      try {
+        resolved = await resolveGoogleImage(requested);
+      } catch (googleError) {
+        throw new Error('SHIELD_NOT_FOUND (ZeroZero: ' + zeroZeroError.message +
+          '; FPF: ' + fpfError.message + '; Google: ' + googleError.message + ')');
+      }
     }
   }
 
