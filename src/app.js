@@ -923,7 +923,7 @@ async function searchRemoteShield(team, timeoutMs = 7000) {
     }
 
     const data = await r.json();
-    const imageSrc = data?.imageDataUrl;
+    const imageSrc = data?.imageDataUrl || data?.imageUrl;
 
     if (!imageSrc) {
       return null;
