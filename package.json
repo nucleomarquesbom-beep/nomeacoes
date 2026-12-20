@@ -11,7 +11,8 @@
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
     "jszip": "^3.10.1",
-    "pdfjs-dist": "^4.10.38"
+    "pdfjs-dist": "^4.10.38",
+    "playwright-core": "^1.56.1"
   },
   "devDependencies": {
     "vite": "^7.1.3"
