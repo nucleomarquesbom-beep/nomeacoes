@@ -43,20 +43,31 @@ async function fetchText(url, timeoutMs = 12000) {
   } finally { clearTimeout(timer); }
 }
 async function findLocal(team) {
-  const directory = path.join(process.cwd(), 'public', 'escudos');
-  const [files, database] = await Promise.all([
-    fs.readdir(directory).catch(() => []),
-    fs.readFile(path.join(process.cwd(), 'public', 'clubes.json'), 'utf8')
-      .then(JSON.parse).catch(() => ({ clubes: [] }))
-  ]);
+  const database = await fs.readFile(path.join(process.cwd(), 'public', 'clubes.json'), 'utf8')
+    .then(JSON.parse).catch(() => ({ clubes: [] }));
   const wanted = normalize(team);
   const clubs = Array.isArray(database.clubes) ? database.clubes : [];
-  const aliases = clubs.filter(club =>
-    [club.nome, club.alias, ...(club.aliases || [])].filter(Boolean).some(name => normalize(name) === wanted)
+  const club = clubs.find(item =>
+    [item.nome, item.alias, ...(item.aliases || [])].filter(Boolean)
+      .some(name => normalize(name) === wanted)
   );
-  const preferred = aliases.flatMap(club => [club.escudoLocal, club.logoLocal].filter(Boolean))
-    .map(value => path.basename(String(value).split('?')[0]));
-  const candidates = [...preferred, ...files.filter(file => /\.(png|jpe?g|webp|svg)$/i.test(file))];
+
+  // URLs de escudos verificadas na base local evitam scraping em tempo real.
+  if (club?.zerozeroLogo) {
+    const pageUrl = club.zerozero || ZEROZERO;
+    const image = await downloadImage(club.zerozeroLogo, pageUrl);
+    return {
+      imageDataUrl: 'data:' + image.mime + ';base64,' + image.buffer.toString('base64'),
+      source: 'Biblioteca local (CDN ZeroZero)',
+      name: club.nome || team
+    };
+  }
+
+  const directory = path.join(process.cwd(), 'public', 'escudos');
+  const files = await fs.readdir(directory).catch(() => []);
+  const preferred = club ? [club.escudoLocal, club.logoLocal].filter(Boolean)
+    .map(value => path.basename(String(value).split('?')[0])) : [];
+  const candidates = [...preferred, ...files.filter(file => /\\.(png|jpe?g|webp|svg)$/i.test(file))];
   const match = candidates.find(file => files.includes(file) &&
     normalize(path.parse(file).name) === wanted);
   if (!match) return null;
