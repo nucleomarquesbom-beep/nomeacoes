@@ -110,13 +110,13 @@ function readAttrs(tag) {
 function openGraphImage(html, pageUrl) {
   // O ZeroZero publica o emblema no metadado Open Graph.
   // Lemos os atributos independentemente da sua ordem no HTML.
-  const tags = String(html || '').match(/<meta\\b[^>]*>/gi) || [];
+  const tags = String(html || '').match(/<meta\b[^>]*>/gi) || [];
   for (const tag of tags) {
     const attrs = readAttrs(tag);
     const property = String(attrs.property || attrs.name || '').toLowerCase();
     if (property !== 'og:image' && property !== 'twitter:image') continue;
     const url = absolute(attrs.content || attrs.href || '', pageUrl);
-    if (url && /^https?:\\/\\//i.test(url)) return url;
+    if (url && /^https?:\/\//i.test(url)) return url;
   }
   return null;
 }
@@ -202,7 +202,7 @@ async function resolveZeroZero(team) {
     const directLogos = zeroZeroLogoUrls(page, candidate.url, candidate.url);
     const logo = (ogImage ? { url: ogImage, score: 20000 } : null) ||
       directLogos[0] ||
-      images.find(x => /\\/img\\/logos\\/equipas\\//i.test(x.url)) ||
+      images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
       images.find(x => x.score >= 1800 && /logo|escudo|badge|team/i.test(x.url));
     if (logo) return {
       imageUrl: logo.url, pageUrl: candidate.url,
