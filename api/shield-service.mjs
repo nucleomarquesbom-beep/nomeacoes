@@ -122,20 +122,52 @@ async function resolveFpf(team) {
   return { imageUrl: image.url, pageUrl: club.url, name: club.name, source: 'FPF', associationId: club.associationId };
 }
 async function resolveZeroZero(team) {
-  const search = await fetchText(`${ZEROZERO}/pesquisa?search_txt=${encodeURIComponent(team)}`);
-  const candidates = extractLinks(search, ZEROZERO, /\/equipa\//i)
-    .map(x => ({ ...x, score: scoreName(team, x.name) })).sort((a,b) => b.score-a.score).slice(0, 15);
-  for (const candidate of candidates) {
-    if (candidate.score < 1500) continue;
+  const searchNames = [...new Set([clean(team), clean(teamLookupName(team))].filter(Boolean))];
+  const candidatesByUrl = new Map();
+
+  // O ZeroZero é a primeira fonte remota: uma pesquisa direta evita
+  // percorrer as 22 associações da FPF em cada pedido.
+  for (const searchName of searchNames) {
     try {
-      const html = await fetchText(candidate.url);
-      const images = imageCandidates(html, candidate.url, candidate.name);
-      const logo = images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) || images.find(x => x.score >= 0);
-      if (logo) return { imageUrl: logo.url, pageUrl: candidate.url, name: candidate.name, source: 'ZeroZero' };
-    } catch (error) { console.warn('[ZEROZERO]', candidate.url, error.message); }
+      const searchUrl = `${ZEROZERO}/pesquisa?search_txt=${encodeURIComponent(searchName)}`;
+      const search = await fetchText(searchUrl, 8000);
+      for (const item of extractLinks(search, ZEROZERO, /\\/equipa\\//i)) {
+        const slug = (() => { try { return decodeURIComponent(new URL(item.url).pathname.split('/').filter(Boolean).pop() || '').replace(/-/g, ' '); } catch { return ''; } })();
+        const score = Math.max(scoreName(team, item.name), scoreName(team, slug));
+        const old = candidatesByUrl.get(item.url);
+        if (!old || score > old.score) candidatesByUrl.set(item.url, { ...item, score });
+      }
+    } catch (error) {
+      console.warn('[ZEROZERO] pesquisa falhou:', searchName, error.message);
+    }
+  }
+
+  const candidates = [...candidatesByUrl.values()]
+    .filter(item => item.score >= 1500)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+
+  for (const candidate of candidates) {
+    try {
+      const html = await fetchText(candidate.url, 8000);
+      const images = imageCandidates(html, candidate.url, candidate.name || team);
+      // Preferir o logótipo oficial do diretório de equipas; não devolver
+      // fotografias, banners ou imagens genéricas apenas por serem imagens.
+      const logo = images.find(x => /\\/img\\/logos\\/equipas\\//i.test(x.url)) ||
+        images.find(x => x.score >= 1200 && /logo|escudo|badge|team/i.test(x.url));
+      if (logo) return {
+        imageUrl: logo.url,
+        pageUrl: candidate.url,
+        name: candidate.name || team,
+        source: 'ZeroZero'
+      };
+    } catch (error) {
+      console.warn('[ZEROZERO]', candidate.url, error.message);
+    }
   }
   throw new Error('ZEROZERO_SHIELD_NOT_FOUND');
 }
+
 async function downloadImage(url, referer) {
   const response = await fetch(url, { redirect: 'follow', headers: { 'User-Agent': UA, Referer: referer || FPF, Accept: 'image/*,*/*;q=0.8' } });
   if (!response.ok) throw new Error('IMAGE_HTTP_' + response.status);
@@ -147,20 +179,39 @@ async function downloadImage(url, referer) {
 async function resolveShieldNow(team) {
   const requested = clean(team);
   if (!requested) throw new Error('TEAM_REQUIRED');
+
   const local = await findLocal(requested);
-  if (local) return { ok: true, team: requested, resolvedName: local.name, imageDataUrl: local.imageDataUrl, source: local.source, cached: false };
-  let resolved, lastError;
-  try { resolved = await resolveFpf(requested); }
-  catch (error) { lastError = error; }
-  if (!resolved) {
-    try { resolved = await resolveZeroZero(requested); }
-    catch (error) { throw new Error(`SHIELD_NOT_FOUND (FPF: ${lastError?.message || 'unavailable'}; ZeroZero: ${error.message})`); }
+  if (local) return {
+    ok: true, team: requested, resolvedName: local.name,
+    imageDataUrl: local.imageDataUrl, source: local.source, cached: false
+  };
+
+  let resolved, zeroZeroError;
+  try {
+    resolved = await resolveZeroZero(requested);
+  } catch (error) {
+    zeroZeroError = error;
+    console.warn('[ESCUDO] ZeroZero não encontrou', requested, error.message);
   }
+
+  // A FPF fica como alternativa. Só é consultada quando a pesquisa direta
+  // no ZeroZero não devolve um escudo utilizável.
+  if (!resolved) {
+    try {
+      resolved = await resolveFpf(requested);
+    } catch (fpfError) {
+      throw new Error(`SHIELD_NOT_FOUND (ZeroZero: ${zeroZeroError?.message || 'unavailable'}; FPF: ${fpfError.message})`);
+    }
+  }
+
   const image = await downloadImage(resolved.imageUrl, resolved.pageUrl);
-  return { ok: true, team: requested, resolvedName: resolved.name,
+  return {
+    ok: true, team: requested, resolvedName: resolved.name,
     imageDataUrl: `data:${image.mime};base64,${image.buffer.toString('base64')}`,
-    source: resolved.source, pageUrl: resolved.pageUrl, cached: false };
+    source: resolved.source, pageUrl: resolved.pageUrl, cached: false
+  };
 }
+
 export async function resolveShield(team) {
   const key = normalize(team);
   if (!key) throw new Error('TEAM_REQUIRED');
