@@ -101,7 +101,7 @@ function imageCandidates(html, pageUrl, wanted) {
   while ((m = re.exec(html))) {
     const attrs = readAttrs(m[0]);
     const srcset = attrs.srcset || attrs['data-srcset'] || attrs['data-lazy-srcset'] || '';
-    const firstSrcset = srcset.split(',').map(part => part.trim().split(/\\s+/)[0]).find(Boolean);
+    const firstSrcset = srcset.split(',').map(part => part.trim().split(/\s+/)[0]).find(Boolean);
     const raw = attrs.src || attrs['data-src'] || attrs['data-lazy-src'] ||
       attrs['data-original'] || attrs['data-image'] || attrs['data-original-src'] ||
       attrs.content || firstSrcset;
@@ -110,7 +110,7 @@ function imageCandidates(html, pageUrl, wanted) {
     const identity = [attrs.alt, attrs.title, attrs['aria-label'], attrs.class, attrs.id].filter(Boolean).join(' ');
     const identityScore = identity ? scoreName(wanted, identity) : 0;
     const hint = /logo|escudo|equipa|clube|badge|team/i.test(m[0] + ' ' + url) ? 1800 : 0;
-    const isZeroZeroLogo = /\\/img\\/logos\\/equipas\\//i.test(url) ? 5000 : 0;
+    const isZeroZeroLogo = /\/img\/logos\/equipas\//i.test(url) ? 5000 : 0;
     const penalty = /facebook|instagram|google|app-store|apple-store|banner|sprite/i.test(url) ? -5000 : 0;
     out.push({ url, score: identityScore + hint + isZeroZeroLogo + penalty });
   }
@@ -157,7 +157,7 @@ async function resolveZeroZero(team) {
       const images = imageCandidates(html, candidate.url, candidate.name || team);
       // Preferir o logótipo oficial do diretório de equipas; não devolver
       // fotografias, banners ou imagens genéricas apenas por serem imagens.
-      const logo = images.find(x => /\\/img\\/logos\\/equipas\\//i.test(x.url)) ||
+      const logo = images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
         images.find(x => x.score >= 1800 && /logo|escudo|badge|team/i.test(x.url)) ||
         images.find(x => x.score >= 10000 && !/banner|sprite|facebook|instagram/i.test(x.url));
       if (logo) return {
