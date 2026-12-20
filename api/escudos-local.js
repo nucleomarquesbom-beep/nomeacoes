@@ -3,7 +3,7 @@ import path from 'node:path';
 
 function normalize(value = '') {
   return String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase().replace(/\b(?:sad|sduq|oaf|sdq)\b/g, ' ')
+    .toUpperCase().replace(/\b(?:SAD|SDUQ|OAF|SDQ|B)\b/g, ' ')
     .replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
@@ -12,12 +12,10 @@ export default async function handler(req, res) {
     res.setHeader('Allow', 'GET');
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
-
   try {
     const directory = path.join(process.cwd(), 'public', 'escudos');
     const files = await fs.readdir(directory, { withFileTypes: true });
     const shields = {};
-
     for (const file of files) {
       if (!file.isFile() || !/\.(png|jpe?g|webp|svg)$/i.test(file.name)) continue;
       const base = path.parse(file.name).name;
@@ -25,8 +23,7 @@ export default async function handler(req, res) {
       if (!key) continue;
       shields[key] = { url: '/escudos/' + encodeURIComponent(file.name), file: file.name, name: base };
     }
-
-    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ shields, count: Object.keys(shields).length, source: 'Biblioteca local do Núcleo' });
   } catch (error) {
     console.error('[ESCUDOS-LOCAL]', error);
