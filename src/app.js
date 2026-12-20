@@ -886,7 +886,7 @@ async function loadLocalShieldInventory() {
   return localShieldInventoryPromise;
 }
 
-async function searchRemoteShield(team, timeoutMs = 7000) {
+async function searchRemoteShield(team, timeoutMs = 55000) {
   const searchName = normalizedTeamForShield(team);
 
   // Nunca chamar a API com uma equipa vazia ou apenas com um sufixo.
@@ -3057,7 +3057,7 @@ async function analyze() {
               resolve({
                 timeout: true
               }),
-            12000
+            55000
           )
       );
 
@@ -3323,7 +3323,7 @@ async function generateManual() {
       resolve =>
         setTimeout(
           resolve,
-          12000
+          55000
         )
     )
   ]);
