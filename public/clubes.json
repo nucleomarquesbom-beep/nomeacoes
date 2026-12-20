@@ -3,7 +3,7 @@
   "geradoEm": "2026-12-20",
   "fonteIdentificacao": "FPF/ZeroZero",
   "fonteEscudo": "ZeroZero CDN (URLs verificadas)",
-  "total": 4,
+  "total": 3,
   "clubes": [
     {
       "nome": "FC Alverca",
@@ -34,16 +34,6 @@
       ],
       "zerozero": "https://www.zerozero.pt/equipa/leoes-porto-salvo/14914",
       "zerozeroLogo": "https://cdn-img.staticzz.com/img/logos/equipas/14914_imgbank_1700050459.png"
-    },
-    {
-      "nome": "UD Leiria",
-      "aliases": [
-        "União Desportiva de Leiria",
-        "União de Leiria",
-        "UD LEIRIA SAD"
-      ],
-      "zerozero": "https://www.zerozero.pt/equipa/ud-leiria/17",
-      "zerozeroLogo": "https://cdn-img.staticzz.com/img/logos/equipas_a_data/4163_logo__20240701152629.png"
     }
   ]
 }
