@@ -125,6 +125,31 @@ async function resolveFpf(team) {
   if (!image) throw new Error('FPF_SHIELD_IMAGE_NOT_FOUND');
   return { imageUrl: image.url, pageUrl: club.url, name: club.name, source: 'FPF', associationId: club.associationId };
 }
+function zeroZeroLogoUrls(html, pageUrl, teamPageUrl = '') {
+  // O ZeroZero publica os emblemas em cdn-img.staticzz.com. Em várias páginas
+  // a URL está em JSON/scripts ou atributos lazy, não num <img src> tradicional.
+  const source = String(html || '')
+    .replace(/\\u002f/gi, '/')
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/gi, '&');
+  const matches = source.match(/(?:https?:)?\/\/[^"'<>\\\s]+\/img\/logos\/equipas\/[^"'<>\\\s]+?\.(?:png|jpe?g|webp|svg)(?:\?[^"'<>\\\s]*)?/gi) || [];
+  let pageId = '';
+  try {
+    const parts = new URL(teamPageUrl).pathname.split('/').filter(Boolean);
+    pageId = /^\d+$/.test(parts[parts.length - 1] || '') ? parts[parts.length - 1] : '';
+  } catch {}
+  const unique = [...new Set(matches.map(raw => absolute(raw.replace(/\\u0026/gi, '&'), pageUrl)).filter(Boolean))];
+  return unique.map(url => {
+    let score = 5000;
+    try {
+      const file = new URL(url).pathname.split('/').pop() || '';
+      if (pageId && new RegExp('^' + pageId + '_imgbank_', 'i').test(file)) score += 10000;
+      if (!/staticzz\.com$/i.test(new URL(url).hostname)) score -= 1000;
+    } catch {}
+    return { url, score };
+  }).sort((a, b) => b.score - a.score);
+}
+
 async function resolveZeroZero(team) {
   // Procurar pelo nome limpo: o ZeroZero não usa SAD, SDUQ, OAF ou B.
   const lookupName = clean(teamLookupName(team));
@@ -147,7 +172,9 @@ async function resolveZeroZero(team) {
   for (const candidate of candidates.slice(0, 5)) {
     const page = await fetchText(candidate.url, 10000);
     const images = imageCandidates(page, candidate.url, lookupName);
-    const logo = images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
+    const directLogos = zeroZeroLogoUrls(page, candidate.url, candidate.url);
+    const logo = directLogos[0] ||
+      images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
       images.find(x => x.score >= 1800 && /logo|escudo|badge|team/i.test(x.url));
     if (logo) return {
       imageUrl: logo.url, pageUrl: candidate.url,
