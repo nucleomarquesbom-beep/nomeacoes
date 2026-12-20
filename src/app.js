@@ -919,6 +919,10 @@ async function searchRemoteShield(team, timeoutMs = 55000) {
     );
 
     if (!r.ok) {
+      const detail = await r.json().catch(() => ({}));
+      const reason = detail?.error || detail?.message || `HTTP_${r.status}`;
+      state.assets.set('shieldError:' + getTeamKey(searchName), String(reason));
+      console.warn('Escudo não encontrado:', searchName, reason);
       return null;
     }
 
@@ -946,14 +950,9 @@ async function searchRemoteShield(team, timeoutMs = 55000) {
 
     return img;
   } catch (e) {
-    if (e?.name !== 'AbortError') {
-      console.warn(
-        'Pesquisa automática de escudo falhou:',
-        searchName,
-        e
-      );
-    }
-
+    const reason = e?.name === 'AbortError' ? 'TIMEOUT' : (e?.message || 'NETWORK_ERROR');
+    state.assets.set('shieldError:' + getTeamKey(searchName), reason);
+    console.warn('Pesquisa automática de escudo falhou:', searchName, reason);
     return null;
   } finally {
     clearTimeout(timer);
@@ -1068,13 +1067,20 @@ async function prefetchShields(games) {
   const localFound =
     uniqueTeams.length - missingTeams.length;
 
+  const failures = uniqueTeams
+    .filter(team => !state.assets.has('s:' + getTeamKey(normalizedTeamForShield(team))))
+    .map(team => ({
+      team,
+      reason: state.assets.get('shieldError:' + getTeamKey(normalizedTeamForShield(team))) || 'NO_RESULT'
+    }));
+
   return {
     total: uniqueTeams.length,
     found,
     local: localFound,
     online: Math.max(0, found - localFound),
-    seconds:
-      (performance.now() - started) / 1000
+    failures,
+    seconds: (performance.now() - started) / 1000
   };
 }
 
@@ -3083,7 +3089,10 @@ async function analyze() {
         `${result.found}/${result.total} escudos preparados. ` +
         `Local: ${result.local}. ` +
         `Online: ${result.online}. ` +
-        `Tempo: ${result.seconds.toFixed(1)} s.`
+        `Tempo: ${result.seconds.toFixed(1)} s.` +
+        (result.failures?.length
+          ? ' Falhas: ' + result.failures.map(x => `${x.team} [${x.reason}]`).join('; ')
+          : '')
       );
     }
 
