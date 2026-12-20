@@ -6,12 +6,12 @@ const ZEROZERO = 'https://www.zerozero.pt';
 const ALLOWED_IMAGE_HOSTS = new Set(['www.zerozero.pt', 'zerozero.pt', 'cdn-img.staticzz.com']);
 
 function clean(value) {
-  return String(value ?? '').replace(/\\s+/g, ' ').trim();
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
 }
 function normalize(value = '') {
-  return clean(teamLookupName(value)).normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+  return clean(teamLookupName(value)).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toUpperCase().replace(/[ºª°]/g, '').replace(/["'.,/()_-]/g, ' ')
-    .replace(/\\b(?:SAD|SDUQ|OAF|SDQ|B)\\b/g, ' ').replace(/\\s+/g, ' ').trim();
+    .replace(/\b(?:SAD|SDUQ|OAF|SDQ|B)\b/g, ' ').replace(/\s+/g, ' ').trim();
 }
 function nameScore(a, b) {
   const x = normalize(a), y = normalize(b);
@@ -25,7 +25,7 @@ function safeImageUrl(raw, pageUrl) {
   try {
     const url = new URL(raw, pageUrl);
     if (url.protocol !== 'https:' || !ALLOWED_IMAGE_HOSTS.has(url.hostname.toLowerCase())) return null;
-    if (!/\\/img\\/logos\\/equipas\\//i.test(url.pathname)) return null;
+    if (!/\/img\/logos\/equipas\//i.test(url.pathname)) return null;
     return url.href;
   } catch { return null; }
 }
@@ -75,11 +75,11 @@ export async function resolveZeroZeroWithBrowser(team) {
       .filter(item => {
         try {
           const url = new URL(item.href);
-          return url.origin === ZEROZERO && /^\\/(equipa|team|team_club)\\//i.test(url.pathname);
+          return url.origin === ZEROZERO && /^\/(equipa|team|team_club)\//i.test(url.pathname);
         } catch { return false; }
       })
       .map(item => ({ ...item, score: Math.max(nameScore(query, item.text), nameScore(query,
-        (() => { try { return decodeURIComponent(new URL(item.href).pathname.split('/').filter(Boolean).at(-1) || '').replace(/-\\d+$/, '').replace(/-/g, ' '); } catch { return ''; } })()
+        (() => { try { return decodeURIComponent(new URL(item.href).pathname.split('/').filter(Boolean).at(-1) || '').replace(/-\d+$/, '').replace(/-/g, ' '); } catch { return ''; } })()
       )) }))
       .filter(item => item.score >= 2000)
       .sort((a,b) => b.score-a.score);
