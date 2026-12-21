@@ -194,48 +194,70 @@ function zeroZeroLogoUrls(html, pageUrl, teamPageUrl = '') {
   }).sort((a, b) => b.score - a.score);
 }
 
-async function resolveZeroZero(team) {
-  // O ZeroZero bloqueia pedidos automatizados provenientes do servidor.
-  // Não tentamos ultrapassar essa recusa; usamos apenas URLs já verificadas
-  // no catálogo local e, para novas equipas, a fonte institucional FPF.
-  throw new Error('ZEROZERO_AUTOMATED_ACCESS_UNAVAILABLE');
+function zeroZeroTeamId(pageUrl) {
+  try {
+    const parts = new URL(pageUrl).pathname.split('/').filter(Boolean);
+    const id = parts.at(-1) || '';
+    return /^\\d+$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
 
-  // Procurar pelo nome limpo: o ZeroZero não usa SAD, SDUQ, OAF ou B.
+async function resolveZeroZero(team) {
+  // Pesquisa normal no ZeroZero. Não tenta contornar respostas 403/429:
+  // se o site recusar o pedido, o fluxo passa às fontes alternativas.
   const lookupName = clean(teamLookupName(team));
   if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
 
   const searchUrl = ZEROZERO + '/pesquisa?search_txt=' + encodeURIComponent(lookupName);
-  const html = await fetchText(searchUrl, 10000);
-  const links = extractLinks(html, ZEROZERO, /\/(?:equipa|team|team_club)\//i);
+  const html = await fetchText(searchUrl, 12000);
+  const links = extractLinks(html, ZEROZERO, /\\/(?:equipa|team|team_club)\\//i);
 
   const candidates = links.map(item => {
+    const id = zeroZeroTeamId(item.url);
     const slug = (() => {
       try {
         const parts = new URL(item.url).pathname.split('/').filter(Boolean);
-        return decodeURIComponent(parts[parts.length - 1] || '').replace(/-\d+$/, '').replace(/-/g, ' ');
-      } catch { return ''; }
+        return decodeURIComponent(parts.at(-2) || '').replace(/-/g, ' ');
+      } catch {
+        return '';
+      }
     })();
-    return { ...item, score: Math.max(scoreName(lookupName, item.name), scoreName(lookupName, slug)) };
-  }).filter(item => item.score >= 2000).sort((x, y) => y.score - x.score);
-
-  for (const candidate of candidates.slice(0, 5)) {
-    const page = await fetchText(candidate.url, 15000);
-    // Prioridade ao og:image: é o endereço direto do escudo publicado na página.
-    const ogImage = openGraphImage(page, candidate.url);
-    const images = imageCandidates(page, candidate.url, lookupName);
-    const directLogos = zeroZeroLogoUrls(page, candidate.url, candidate.url);
-    const logo = (ogImage ? { url: ogImage, score: 20000 } : null) ||
-      directLogos[0] ||
-      images.find(x => /\/img\/logos\/equipas\//i.test(x.url)) ||
-      images.find(x => x.score >= 1800 && /logo|escudo|badge|team/i.test(x.url));
-    if (logo) return {
-      imageUrl: logo.url, pageUrl: candidate.url,
-      name: candidate.name || lookupName, source: 'ZeroZero'
+    return {
+      ...item,
+      id,
+      score: Math.max(scoreName(lookupName, item.name), scoreName(lookupName, slug))
     };
-  }
-  throw new Error('ZEROZERO_TEAM_PAGE_OR_SHIELD_NOT_FOUND');
-}
+  }).filter(item => item.id && item.score >= 2000)
+    .sort((a, b) => b.score - a.score);
 
+  if (!candidates.length) throw new Error('ZEROZERO_TEAM_NOT_FOUND');
+
+  const failures = [];
+  for (const candidate of candidates.slice(0, 5)) {
+    // Regra validada: o ID no final do URL da equipa é também o ID do
+    // ficheiro de emblema no CDN público do ZeroZero.
+    const imageUrl = 'https://cdn-img.staticzz.com/img/logos/equipas/' +
+      candidate.id + '_imgbank.png';
+    try {
+      const image = await downloadImage(imageUrl, candidate.url);
+      if (image.buffer.length < 500) throw new Error('IMAGE_TOO_SMALL');
+      return {
+        imageUrl,
+        imageBuffer: image.buffer,
+        imageMime: image.mime,
+        pageUrl: candidate.url,
+        name: candidate.name || lookupName,
+        source: 'ZeroZero CDN'
+      };
+    } catch (error) {
+      failures.push(candidate.id + ': ' + (error?.message || 'falha'));
+    }
+  }
+
+  throw new Error('ZEROZERO_CDN_IMAGE_NOT_FOUND (' + failures.join('; ') + ')');
+}
 
 async function resolveWikidata(team) {
   const lookupName = lookupVariants(team)[lookupVariants(team).length - 1];
@@ -391,6 +413,7 @@ async function resolveShieldNow(team) {
   };
 
   const attempts = [
+    ['ZeroZero CDN', () => resolveZeroZero(requested)],
     ['Wikidata/Wikimedia', () => resolveWikidata(requested)],
     ['Wikimedia Commons Search', () => resolveCommonsImage(requested)],
     ['FPF', () => resolveFpf(requested)]
