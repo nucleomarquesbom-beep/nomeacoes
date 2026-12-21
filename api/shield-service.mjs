@@ -17,6 +17,19 @@ function normalize(value = '') {
     .toUpperCase().replace(/[ºª°]/g, '').replace(/["'.,/()_-]/g, ' ')
     .replace(/\b(?:SAD|SDUQ|OAF|SDQ|B)\b/g, ' ').replace(/\s+/g, ' ').trim();
 }
+function lookupVariants(team) {
+  const base = clean(teamLookupName(team));
+  const key = normalize(base);
+  const variants = [base];
+  if (key === 'UD LEIRIA' || key === 'UNIAO DE LEIRIA' || key === 'UNIAO LEIRIA' ||
+      key === 'UNIAO DESPORTIVA DE LEIRIA') {
+    variants.push('União de Leiria', 'União Desportiva de Leiria', 'UDL União de Leiria Futebol SAD');
+  }
+  return [...new Set(variants.filter(Boolean))];
+}
+function bestNameScore(a, b) {
+  return Math.max(...lookupVariants(a).map(variant => scoreName(variant, b)));
+}
 function scoreName(a, b) {
   const x = normalize(a), y = normalize(b);
   if (!x || !y) return -Infinity;
@@ -101,7 +114,7 @@ async function findFpfClub(team) {
   })).then(groups => [...new Map(groups.flat().map(x => [x.url, x])).values()])
     .catch(error => { directoryPromise = null; throw error; });
   const directory = await directoryPromise;
-  const best = directory.map(x => ({ ...x, score: scoreName(team, x.name) })).sort((a,b) => b.score-a.score)[0];
+  const best = directory.map(x => ({ ...x, score: bestNameScore(team, x.name) })).sort((a,b) => b.score-a.score)[0];
   return best && best.score >= 2000 ? best : null;
 }
 function readAttrs(tag) {
@@ -224,7 +237,7 @@ async function resolveZeroZero(team) {
 
 
 async function resolveWikidata(team) {
-  const lookupName = clean(teamLookupName(team));
+  const lookupName = lookupVariants(team)[lookupVariants(team).length - 1];
   if (!lookupName) throw new Error('WIKIDATA_EMPTY_TEAM_NAME');
   const endpoint = 'https://www.wikidata.org/w/api.php';
   const searchUrl = endpoint + '?action=wbsearchentities&search=' + encodeURIComponent(lookupName) +
@@ -261,7 +274,7 @@ async function resolveWikidata(team) {
 }
 
 async function resolveCommonsImage(team) {
-  const lookupName = clean(teamLookupName(team));
+  const lookupName = lookupVariants(team)[lookupVariants(team).length - 1];
   if (!lookupName) throw new Error('COMMONS_EMPTY_TEAM_NAME');
   const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
   endpoint.searchParams.set('action', 'query');
