@@ -22,8 +22,9 @@ function lookupVariants(team) {
   const key = normalize(base);
   const variants = [base];
   if (key === 'UD LEIRIA' || key === 'UNIAO DE LEIRIA' || key === 'UNIAO LEIRIA' ||
-      key === 'UNIAO DESPORTIVA DE LEIRIA') {
-    variants.push('União de Leiria', 'União Desportiva de Leiria', 'UDL União de Leiria Futebol SAD');
+      key === 'UNIAO DESPORTIVA DE LEIRIA' || key === 'UDL') {
+    variants.push('UD Leiria', 'União de Leiria', 'União Desportiva de Leiria',
+      'União Desportiva de Leiria Futebol SAD', 'UDL');
   }
   return [...new Set(variants.filter(Boolean))];
 }
