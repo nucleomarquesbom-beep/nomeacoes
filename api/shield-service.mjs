@@ -260,136 +260,46 @@ async function resolveWikidata(team) {
   throw new Error('WIKIDATA_CLUB_LOGO_NOT_FOUND');
 }
 
-function isZeroZeroImageResult(item) {
-  const values = [item?.original, item?.link, item?.source].filter(Boolean);
-  return values.some(value => {
-    try {
-      const url = new URL(/^https?:\\/\\//i.test(String(value)) ? value : 'https://' + value);
-      return /(?:^|\\.)staticzz\\.com$/i.test(url.hostname) ||
-        (/(?:^|\\.)zerozero\\.pt$/i.test(url.hostname) && /\\/img\\/logos\\/equipas\\//i.test(url.pathname));
-    } catch { return false; }
-  });
-}
-
-async function perceptualHash(buffer) {
-  const sharp = (await import('sharp')).default;
-  const { data } = await sharp(buffer).rotate()
-    .resize(32, 32, { fit: 'contain', background: '#ffffff' })
-    .flatten({ background: '#ffffff' }).greyscale().raw()
-    .toBuffer({ resolveWithObject: true });
-  const n = 32, values = [];
-  for (let v = 0; v < 8; v++) {
-    for (let u = 0; u < 8; u++) {
-      let sum = 0;
-      for (let y = 0; y < n; y++) {
-        const cy = Math.cos(((2 * y + 1) * v * Math.PI) / (2 * n));
-        for (let x = 0; x < n; x++) {
-          const cx = Math.cos(((2 * x + 1) * u * Math.PI) / (2 * n));
-          sum += data[y * n + x] * cx * cy;
-        }
-      }
-      values.push(sum);
-    }
-  }
-  const sorted = values.slice(1).sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
-  let hash = 0n;
-  values.forEach((value, index) => {
-    if (value > median) hash |= 1n << BigInt(index);
-  });
-  return hash;
-}
-
-function hashDistance(a, b) {
-  let value = a ^ b, count = 0;
-  while (value) { count++; value &= value - 1n; }
-  return count;
-}
-
-async function resolveGoogleImage(team) {
-  const apiKey = process.env.SERPAPI_KEY;
-  if (!apiKey) throw new Error('SERPAPI_KEY_NOT_CONFIGURED');
-
+async function resolveCommonsImage(team) {
   const lookupName = clean(teamLookupName(team));
-  if (!lookupName) throw new Error('GOOGLE_EMPTY_TEAM_NAME');
-
-  const endpoint = new URL('https://serpapi.com/search.json');
-  endpoint.searchParams.set('engine', 'google_images');
-  endpoint.searchParams.set('q', lookupName + ' futebol clube escudo zerozero');
-  endpoint.searchParams.set('api_key', apiKey);
-  endpoint.searchParams.set('hl', 'pt');
-  endpoint.searchParams.set('gl', 'pt');
-  endpoint.searchParams.set('safe', 'active');
-
-  const response = await fetch(endpoint, { signal: AbortSignal.timeout(18000) });
-  if (!response.ok) throw new Error('GOOGLE_IMAGES_API_HTTP_' + response.status);
+  if (!lookupName) throw new Error('COMMONS_EMPTY_TEAM_NAME');
+  const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
+  endpoint.searchParams.set('action', 'query');
+  endpoint.searchParams.set('generator', 'search');
+  endpoint.searchParams.set('gsrsearch', lookupName + ' football club logo OR coat of arms OR crest');
+  endpoint.searchParams.set('gsrnamespace', '6');
+  endpoint.searchParams.set('gsrlimit', '30');
+  endpoint.searchParams.set('prop', 'imageinfo');
+  endpoint.searchParams.set('iiprop', 'url|extmetadata');
+  endpoint.searchParams.set('iiurlwidth', '640');
+  endpoint.searchParams.set('format', 'json');
+  endpoint.searchParams.set('origin', '*');
+  const response = await fetch(endpoint, {
+    headers: { 'User-Agent': 'NomeacoesNucleo/1.0 (club badge lookup; Wikimedia Commons API)' },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error('COMMONS_SEARCH_HTTP_' + response.status);
   const payload = await response.json();
-  if (payload.error) throw new Error('GOOGLE_IMAGES_API: ' + String(payload.error).slice(0, 180));
-
-  const results = (payload.images_results || []).filter(item =>
-    item && typeof item.original === 'string' && /^https:\\/\\//i.test(item.original)
-  ).slice(0, 30);
-
-  const zeroZeroResult = results.find(isZeroZeroImageResult);
-  if (!zeroZeroResult) throw new Error('GOOGLE_ZEROZERO_REFERENCE_NOT_FOUND');
-
-  let reference = null;
-  let referenceUrl = zeroZeroResult.original;
-  try {
-    reference = await downloadImage(referenceUrl, zeroZeroResult.link || ZEROZERO);
-  } catch (error) {
-    console.warn('[GOOGLE IMAGES] imagem direta ZeroZero indisponível:', error.message);
-    if (zeroZeroResult.thumbnail) {
-      referenceUrl = zeroZeroResult.thumbnail;
-      reference = await downloadImage(referenceUrl, 'https://serpapi.com/');
-    }
-  }
-
-  const referenceHash = await perceptualHash(reference.buffer);
-  const alternatives = results.filter(item =>
-    item !== zeroZeroResult && item.original !== zeroZeroResult.original &&
-    !isZeroZeroImageResult(item)
-  ).slice(0, 8);
-
-  const comparisons = await Promise.all(alternatives.map(async item => {
-    try {
-      const image = await downloadImage(item.original, item.link || 'https://www.google.com/');
-      const distance = hashDistance(referenceHash, await perceptualHash(image.buffer));
-      return { item, image, distance };
-    } catch (error) {
-      console.warn('[GOOGLE IMAGES] candidato rejeitado:', error.message);
-      return null;
-    }
-  }));
-
-  const best = comparisons.filter(Boolean).sort((a, b) => a.distance - b.distance)[0];
-  if (!best || best.distance > 12) {
-    // Se o original ZeroZero está acessível, pode ser usado diretamente.
-    if (!/serpapi\\.com/i.test(referenceUrl)) {
-      return {
-        imageUrl: referenceUrl, imageBuffer: reference.buffer, imageMime: reference.mime,
-        pageUrl: zeroZeroResult.link || ZEROZERO, name: lookupName,
-        source: 'Google Imagens: escudo ZeroZero confirmado', comparisonDistance: best?.distance ?? null
-      };
-    }
-    throw new Error('GOOGLE_ZEROZERO_VISUAL_MATCH_NOT_CONFIRMED');
-  }
-
-  // Preferimos o próprio ficheiro ZeroZero quando está acessível; caso contrário,
-  // usamos a imagem alternativa cuja semelhança visual foi confirmada.
-  const selected = /serpapi\\.com/i.test(referenceUrl) ? best : null;
-  const image = selected?.image || reference;
-  return {
-    imageUrl: selected?.item.original || referenceUrl,
-    imageBuffer: image.buffer, imageMime: image.mime,
-    pageUrl: selected?.item.link || zeroZeroResult.link || ZEROZERO,
-    name: lookupName,
-    source: selected ? 'Google Imagens: comparação visual com ZeroZero' : 'Google Imagens: escudo ZeroZero confirmado',
-    comparisonDistance: best.distance
-  };
+  const pages = Object.values(payload.query?.pages || {});
+  const candidates = pages.map(page => {
+    const info = page.imageinfo?.[0];
+    const title = String(page.title || '').replace(/^File:/i, '');
+    const description = info?.extmetadata?.ImageDescription?.value || '';
+    const license = info?.extmetadata?.LicenseShortName?.value || '';
+    const titleScore = scoreName(lookupName, title);
+    const descriptionScore = scoreName(lookupName, htmlText(description));
+    const score = titleScore + (descriptionScore > 0 ? Math.min(1500, descriptionScore / 4) : 0) +
+      (/logo|crest|coat of arms|badge|emblem|escudo|emblema/i.test(title + ' ' + description) ? 1800 : 0) -
+      (/flag|kit|shirt|stadium|player|photo|match/i.test(title) ? 2500 : 0);
+    return { title, url: info?.thumburl || info?.url, pageUrl: info?.descriptionurl, score, license };
+  }).filter(item => item.url && /^https:\/\//i.test(item.url)).sort((a, b) => b.score - a.score);
+  const best = candidates.find(item => item.score >= 1800);
+  if (!best) throw new Error('COMMONS_CLUB_BADGE_NOT_FOUND');
+  const image = await downloadImage(best.url, 'https://commons.wikimedia.org/');
+  return { imageUrl: best.url, imageBuffer: image.buffer, imageMime: image.mime,
+    pageUrl: best.pageUrl || 'https://commons.wikimedia.org/', name: lookupName,
+    source: 'Wikimedia Commons (pesquisa pública)', license: best.license || null };
 }
-
-
 async function persistShieldToGitHub(team, image) {
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPO;
@@ -467,8 +377,8 @@ async function resolveShieldNow(team) {
   };
 
   const attempts = [
-    ['Google Images / ZeroZero', () => resolveGoogleImage(requested)],
     ['Wikidata/Wikimedia', () => resolveWikidata(requested)],
+    ['Wikimedia Commons Search', () => resolveCommonsImage(requested)],
     ['FPF', () => resolveFpf(requested)]
   ];
   const failures = [];
