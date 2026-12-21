@@ -250,7 +250,7 @@ async function resolveZeroZero(team) {
 
   const searchUrl = ZEROZERO + '/pesquisa?search_txt=' + encodeURIComponent(lookupName);
   const searchHtml = await fetchText(searchUrl, 12000);
-  const links = extractLinks(searchHtml, ZEROZERO, /\\/equipa\\/[^/?#]+\\/\\d+\\/?(?:[?#].*)?$/i);
+  const links = extractLinks(searchHtml, ZEROZERO, /\/equipa\/[^/?#]+\/\d+\/?(?:[?#].*)?$/i);
 
   const candidates = links.map(item => {
     const id = zeroZeroTeamId(item.url);
@@ -282,7 +282,7 @@ async function resolveZeroZero(team) {
             const parsed = new URL(item.url);
             const filename = parsed.pathname.split('/').pop() || '';
             return parsed.hostname === 'cdn-img.staticzz.com' &&
-              new RegExp('^' + candidate.id + '_imgbank(?:_\\\\d+)?\\\\.(?:png|jpe?g|webp|svg)$', 'i').test(filename);
+              new RegExp('^' + candidate.id + '_imgbank(?:_\\d+)?\\.(?:png|jpe?g|webp|svg)$', 'i').test(filename);
           } catch { return false; }
         });
 
