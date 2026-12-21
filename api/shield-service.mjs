@@ -231,11 +231,295 @@ export async function findZeroZeroShieldLink(team) {
   const best = candidates[0];
   if (best.score < 1500) throw new Error('ZEROZERO_TEAM_NAME_NOT_MATCHED');
 
-  // 4. Constrói o URL do escudo com o ID da página.
-  const imageUrl = 'https://cdn-img.staticzz.com/img/logos/equipas/' + best.id + '_imgbank.png';
+  // 4. Abre a página pública da equipa e extrai o URL real do emblema.
+  // O nome do ficheiro pode incluir um identificador/timestamp após "_imgbank_".
+  const teamHtml = await fetchText(best.url, 12000);
+  const logoCandidates = zeroZeroLogoUrls(teamHtml, best.url, best.url)
+    .filter(item => {
+      try {
+        const parsed = new URL(item.url);
+        const filename = parsed.pathname.split('/').pop() || '';
+        return parsed.hostname === 'cdn-img.staticzz.com' &&
+          new RegExp('^' + best.id + '_imgbank(?:_\\d+)?\\.(?:png|jpe?g|webp|svg)
+}
 
-  // 5. Devolve o link; a descarga é feita pelo utilizador, não pelo servidor.
-  return { team: lookupName, resolvedName: best.name || lookupName, url: imageUrl, pageUrl: best.url, source: 'ZeroZero CDN', zeroZeroId: best.id };
+async function resolveZeroZero(team) {
+  // Pesquisa normal no ZeroZero. Não tenta contornar respostas 403/429:
+  // se o site recusar o pedido, o fluxo passa às fontes alternativas.
+  const lookupName = clean(teamLookupName(team));
+  if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
+
+  const searchUrl = ZEROZERO + '/pesquisa?search_txt=' + encodeURIComponent(lookupName);
+  const html = await fetchText(searchUrl, 12000);
+  const links = extractLinks(html, ZEROZERO, /\\/(?:equipa|team|team_club)\\//i);
+
+  const candidates = links.map(item => {
+    const id = zeroZeroTeamId(item.url);
+    const slug = (() => {
+      try {
+        const parts = new URL(item.url).pathname.split('/').filter(Boolean);
+        return decodeURIComponent(parts.at(-2) || '').replace(/-/g, ' ');
+      } catch {
+        return '';
+      }
+    })();
+    return {
+      ...item,
+      id,
+      score: Math.max(scoreName(lookupName, item.name), scoreName(lookupName, slug))
+    };
+  }).filter(item => item.id && item.score >= 2000)
+    .sort((a, b) => b.score - a.score);
+
+  if (!candidates.length) throw new Error('ZEROZERO_TEAM_NOT_FOUND');
+
+  const failures = [];
+  for (const candidate of candidates.slice(0, 5)) {
+    // Regra validada: o ID no final do URL da equipa é também o ID do
+    // ficheiro de emblema no CDN público do ZeroZero.
+    const imageUrl = 'https://cdn-img.staticzz.com/img/logos/equipas/' +
+      candidate.id + '_imgbank.png';
+    try {
+      const image = await downloadImage(imageUrl, candidate.url);
+      if (image.buffer.length < 500) throw new Error('IMAGE_TOO_SMALL');
+      return {
+        imageUrl,
+        imageBuffer: image.buffer,
+        imageMime: image.mime,
+        pageUrl: candidate.url,
+        name: candidate.name || lookupName,
+        source: 'ZeroZero CDN'
+      };
+    } catch (error) {
+      failures.push(candidate.id + ': ' + (error?.message || 'falha'));
+    }
+  }
+
+  throw new Error('ZEROZERO_CDN_IMAGE_NOT_FOUND (' + failures.join('; ') + ')');
+}
+
+async function resolveWikidata(team) {
+  const lookupName = lookupVariants(team)[lookupVariants(team).length - 1];
+  if (!lookupName) throw new Error('WIKIDATA_EMPTY_TEAM_NAME');
+  const endpoint = 'https://www.wikidata.org/w/api.php';
+  const searchUrl = endpoint + '?action=wbsearchentities&search=' + encodeURIComponent(lookupName) +
+    '&language=pt&uselang=pt&format=json&limit=8&origin=*';
+  const searchResponse = await fetch(searchUrl, { headers: { 'User-Agent': 'NomeacoesNucleo/1.0 (club badge lookup; contact: public project)' }, signal: AbortSignal.timeout(10000) });
+  if (!searchResponse.ok) throw new Error('WIKIDATA_SEARCH_HTTP_' + searchResponse.status);
+  const searchData = await searchResponse.json();
+  const entities = (searchData.search || []).map(item => ({
+    id: item.id, label: item.label || '', description: item.description || '',
+    score: Math.max(scoreName(lookupName, item.label), scoreName(lookupName, item.description) - 1000)
+  })).filter(item => item.score >= 2000).sort((a,b) => b.score-a.score);
+  for (const entity of entities.slice(0, 5)) {
+    const detailsUrl = endpoint + '?action=wbgetentities&ids=' + encodeURIComponent(entity.id) +
+      '&props=claims&format=json&origin=*';
+    const detailsResponse = await fetch(detailsUrl, { headers: { 'User-Agent': 'NomeacoesNucleo/1.0 (club badge lookup)' }, signal: AbortSignal.timeout(10000) });
+    if (!detailsResponse.ok) continue;
+    const details = await detailsResponse.json();
+    const claims = details.entities?.[entity.id]?.claims || {};
+    const fileName = claims.P154?.[0]?.mainsnak?.datavalue?.value ||
+      claims.P94?.[0]?.mainsnak?.datavalue?.value || '';
+    if (!fileName || typeof fileName !== 'string') continue;
+    const imageUrl = 'https://commons.wikimedia.org/wiki/Special:FilePath/' + encodeURIComponent(fileName.replace(/ /g, '_')) + '?width=512';
+    try {
+      const image = await downloadImage(imageUrl, 'https://www.wikidata.org/');
+      if (image.buffer.length < 500) continue;
+      return { imageUrl, imageBuffer: image.buffer, imageMime: image.mime,
+        pageUrl: 'https://www.wikidata.org/wiki/' + entity.id,
+        name: entity.label || lookupName, source: 'Wikidata/Wikimedia Commons' };
+    } catch (error) {
+      console.warn('[WIKIDATA] emblema rejeitado:', entity.id, error.message);
+    }
+  }
+  throw new Error('WIKIDATA_CLUB_LOGO_NOT_FOUND');
+}
+
+async function resolveCommonsImage(team) {
+  const lookupName = lookupVariants(team)[lookupVariants(team).length - 1];
+  if (!lookupName) throw new Error('COMMONS_EMPTY_TEAM_NAME');
+  const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
+  endpoint.searchParams.set('action', 'query');
+  endpoint.searchParams.set('generator', 'search');
+  endpoint.searchParams.set('gsrsearch', lookupName + ' football club logo OR coat of arms OR crest');
+  endpoint.searchParams.set('gsrnamespace', '6');
+  endpoint.searchParams.set('gsrlimit', '30');
+  endpoint.searchParams.set('prop', 'imageinfo');
+  endpoint.searchParams.set('iiprop', 'url|extmetadata');
+  endpoint.searchParams.set('iiurlwidth', '640');
+  endpoint.searchParams.set('format', 'json');
+  endpoint.searchParams.set('origin', '*');
+  const response = await fetch(endpoint, {
+    headers: { 'User-Agent': 'NomeacoesNucleo/1.0 (club badge lookup; Wikimedia Commons API)' },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error('COMMONS_SEARCH_HTTP_' + response.status);
+  const payload = await response.json();
+  const pages = Object.values(payload.query?.pages || {});
+  const candidates = pages.map(page => {
+    const info = page.imageinfo?.[0];
+    const title = String(page.title || '').replace(/^File:/i, '');
+    const description = info?.extmetadata?.ImageDescription?.value || '';
+    const license = info?.extmetadata?.LicenseShortName?.value || '';
+    const titleScore = scoreName(lookupName, title);
+    const descriptionScore = scoreName(lookupName, htmlText(description));
+    const score = titleScore + (descriptionScore > 0 ? Math.min(1500, descriptionScore / 4) : 0) +
+      (/logo|crest|coat of arms|badge|emblem|escudo|emblema/i.test(title + ' ' + description) ? 1800 : 0) -
+      (/flag|kit|shirt|stadium|player|photo|match/i.test(title) ? 2500 : 0);
+    return { title, url: info?.thumburl || info?.url, pageUrl: info?.descriptionurl, score, license };
+  }).filter(item => item.url && /^https:\/\//i.test(item.url)).sort((a, b) => b.score - a.score);
+  const best = candidates.find(item => item.score >= 1800);
+  if (!best) throw new Error('COMMONS_CLUB_BADGE_NOT_FOUND');
+  const image = await downloadImage(best.url, 'https://commons.wikimedia.org/');
+  return { imageUrl: best.url, imageBuffer: image.buffer, imageMime: image.mime,
+    pageUrl: best.pageUrl || 'https://commons.wikimedia.org/', name: lookupName,
+    source: 'Wikimedia Commons (pesquisa pública)', license: best.license || null };
+}
+async function persistShieldToGitHub(team, image) {
+  const token = process.env.GITHUB_TOKEN;
+  const repo = process.env.GITHUB_REPO;
+  const branch = process.env.GITHUB_BRANCH || 'main';
+  if (!token || !repo || !image?.buffer?.length) return { saved: false, reason: 'GITHUB_STORAGE_NOT_CONFIGURED' };
+
+  const extension = image.mime === 'image/jpeg' ? 'jpg' :
+    image.mime === 'image/webp' ? 'webp' : image.mime === 'image/svg+xml' ? 'svg' : 'png';
+  const baseName = clean(teamLookupName(team)).normalize('NFD')
+    .replace(/[\\u0300-\\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9 _.-]/g, '')
+    .replace(/\\s+/g, ' ').trim().slice(0, 90);
+  if (!baseName) return { saved: false, reason: 'INVALID_TEAM_FILENAME' };
+
+  const filePath = 'public/escudos/' + baseName + '.' + extension;
+  const apiUrl = 'https://api.github.com/repos/' + repo + '/contents/' +
+    filePath.split('/').map(encodeURIComponent).join('/');
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    Authorization: 'Bearer ' + token,
+    'X-GitHub-Api-Version': '2022-11-28',
+    'Content-Type': 'application/json'
+  };
+
+  try {
+    let sha;
+    const current = await fetch(apiUrl + '?ref=' + encodeURIComponent(branch), {
+      headers, signal: AbortSignal.timeout(10000)
+    });
+    if (current.ok) sha = (await current.json()).sha;
+    else if (current.status !== 404) throw new Error('GITHUB_READ_HTTP_' + current.status);
+
+    const put = await fetch(apiUrl, {
+      method: 'PUT', headers, signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        message: 'Guardar escudo automaticamente: ' + baseName,
+        content: image.buffer.toString('base64'),
+        branch,
+        ...(sha ? { sha } : {})
+      })
+    });
+    if (!put.ok) {
+      const detail = await put.text().catch(() => '');
+      throw new Error('GITHUB_WRITE_HTTP_' + put.status + ': ' + detail.slice(0, 160));
+    }
+    const result = await put.json();
+    return { saved: true, path: filePath, commit: result?.commit?.sha || null };
+  } catch (error) {
+    console.warn('[ESCUDO] não foi possível persistir na biblioteca GitHub:', error.message);
+    return { saved: false, reason: error.message };
+  }
+}
+
+async function downloadImage(url, referer) {
+  const parsed = new URL(url);
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('IMAGE_URL_PROTOCOL_INVALID');
+  const response = await fetch(parsed.href, {
+    redirect: 'follow', signal: AbortSignal.timeout(12000),
+    headers: { 'User-Agent': UA, Referer: referer || FPF, Accept: 'image/*,*/*;q=0.8' }
+  });
+  if (!response.ok) throw new Error('IMAGE_HTTP_' + response.status);
+  const mime = (response.headers.get('content-type') || '').split(';')[0].toLowerCase();
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (!mime.startsWith('image/') || !buffer.length || buffer.length > 5 * 1024 * 1024) throw new Error('IMAGE_INVALID_OR_TOO_LARGE');
+  return { mime, buffer };
+}
+async function resolveShieldNow(team) {
+  const requested = clean(team);
+  if (!requested) throw new Error('TEAM_REQUIRED');
+
+  const local = await findLocal(requested);
+  if (local) return {
+    ok: true, team: requested, resolvedName: local.name,
+    imageDataUrl: local.imageDataUrl, source: local.source, cached: false
+  };
+
+  const attempts = [
+    ['ZeroZero CDN', () => resolveZeroZero(requested)],
+    ['Wikidata/Wikimedia', () => resolveWikidata(requested)],
+    ['Wikimedia Commons Search', () => resolveCommonsImage(requested)],
+    ['FPF', () => resolveFpf(requested)]
+  ];
+  const failures = [];
+  for (const [provider, resolver] of attempts) {
+    try {
+      const resolved = await resolver();
+      const image = resolved.imageBuffer
+        ? { mime: resolved.imageMime, buffer: resolved.imageBuffer }
+        : await downloadImage(resolved.imageUrl, resolved.pageUrl);
+      if (!image.mime.startsWith('image/') || image.buffer.length < 500) {
+        throw new Error('IMAGE_VALIDATION_FAILED');
+      }
+      const source = resolved.source || provider;
+      const persistence = await persistShieldToGitHub(requested, image);
+      return {
+        ok: true, team: requested, resolvedName: resolved.name,
+        imageDataUrl: `data:${image.mime};base64,${image.buffer.toString('base64')}`,
+        source, pageUrl: resolved.pageUrl, cached: false,
+        librarySaved: persistence.saved,
+        libraryPath: persistence.path || null,
+        comparisonDistance: resolved.comparisonDistance ?? null
+      };
+    } catch (error) {
+      failures.push(provider + ': ' + (error?.message || 'falha'));
+      console.warn('[ESCUDO] fonte indisponível', provider, error?.message || error);
+    }
+  }
+  throw new Error('SHIELD_NOT_FOUND (' + failures.join(' | ') + ')');
+}
+
+export async function resolveShield(team) {
+  const key = normalize(team);
+  if (!key) throw new Error('TEAM_REQUIRED');
+  if (memory.has(key)) return memory.get(key);
+  if (inFlight.has(key)) return inFlight.get(key);
+  const job = resolveShieldNow(team).then(result => { memory.set(key, result); return result; })
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, job); return job;
+}
+export async function resolveShields(teams = []) {
+  const unique = [...new Map(teams.map(clean).filter(Boolean).map(team => [normalize(team), team])).values()];
+  const results = await Promise.all(unique.map(async team => {
+    try { return await resolveShield(team); }
+    catch (error) { return { ok: false, team, error: error?.message || 'SHIELD_NOT_FOUND' }; }
+  }));
+  return { ok: true, results, summary: { total: results.length, found: results.filter(x => x.ok).length, missing: results.filter(x => !x.ok).length } };
+}
+, 'i').test(filename);
+      } catch { return false; }
+    });
+
+  // Não inventar um nome de ficheiro: se a página não revelar o escudo,
+  // devolvemos erro explícito em vez de construir um URL potencialmente errado.
+  const logo = logoCandidates[0];
+  if (!logo) throw new Error('ZEROZERO_SHIELD_URL_NOT_PRESENT_ON_TEAM_PAGE');
+
+  // 5. Devolve o URL integral; a descarga continua a ser manual pelo utilizador.
+  return {
+    team: lookupName,
+    resolvedName: best.name || lookupName,
+    url: logo.url,
+    pageUrl: best.url,
+    source: 'ZeroZero CDN',
+    zeroZeroId: best.id
+  };
 }
 
 async function resolveZeroZero(team) {
