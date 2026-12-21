@@ -247,69 +247,18 @@ export async function findZeroZeroShieldLink(team) {
 }
 
 async function resolveZeroZero(team) {
-  // Pesquisa a equipa no ZeroZero através da página pública de pesquisa.
-  const lookupName = clean(teamLookupName(team));
-  if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
-
-  const searchUrl = ZEROZERO + '/pesquisa?search_txt=' + encodeURIComponent(lookupName);
-  const searchHtml = await fetchText(searchUrl, 12000);
-  const links = extractLinks(searchHtml, ZEROZERO, /\/equipa\/[^/?#]+\/\d+\/?(?:[?#].*)?$/i);
-
-  const candidates = links.map(item => {
-    const id = zeroZeroTeamId(item.url);
-    const slug = (() => {
-      try {
-        const parts = new URL(item.url).pathname.split('/').filter(Boolean);
-        return decodeURIComponent(parts.at(-2) || '').replace(/-/g, ' ');
-      } catch { return ''; }
-    })();
-    return {
-      ...item,
-      id,
-      score: Math.max(scoreName(lookupName, item.name), scoreName(lookupName, slug))
-    };
-  }).filter(item => item.id && item.score >= 1500)
-    .sort((a, b) => b.score - a.score);
-
-  if (!candidates.length) throw new Error('ZEROZERO_TEAM_NOT_FOUND');
-
-  const failures = [];
-  for (const candidate of candidates.slice(0, 5)) {
-    try {
-      // Abre a página da equipa e recolhe o URL integral publicado pelo ZeroZero.
-      // Assim preserva sufixos como _imgbank_1682589747.png.
-      const teamHtml = await fetchText(candidate.url, 12000);
-      const logoCandidates = zeroZeroLogoUrls(teamHtml, candidate.url, candidate.url)
-        .filter(item => {
-          try {
-            const parsed = new URL(item.url);
-            const filename = parsed.pathname.split('/').pop() || '';
-            return parsed.hostname === 'cdn-img.staticzz.com' &&
-              new RegExp('^' + candidate.id + '_imgbank(?:_\\d+)?\\.(?:png|jpe?g|webp|svg)$', 'i').test(filename);
-          } catch { return false; }
-        });
-
-      const logo = logoCandidates[0];
-      if (!logo) throw new Error('ZEROZERO_SHIELD_URL_NOT_PRESENT_ON_TEAM_PAGE');
-
-      // Download automático do URL público exato, sem construir nomes de ficheiro.
-      const image = await downloadImage(logo.url, candidate.url);
-      if (image.buffer.length < 500) throw new Error('IMAGE_TOO_SMALL');
-
-      return {
-        imageUrl: logo.url,
-        imageBuffer: image.buffer,
-        imageMime: image.mime,
-        pageUrl: candidate.url,
-        name: candidate.name || lookupName,
-        source: 'ZeroZero CDN'
-      };
-    } catch (error) {
-      failures.push(candidate.id + ': ' + (error?.message || 'falha'));
-    }
-  }
-
-  throw new Error('ZEROZERO_CDN_IMAGE_NOT_FOUND (' + failures.join('; ') + ')');
+  // Resolve a página, extrai o ID e constrói o URL público do escudo.
+  const resolved = await findZeroZeroTeamAndLogo(team);
+  // Descarrega automaticamente a imagem usando o URL derivado do ID da página.
+  const image = await downloadImage(resolved.url, resolved.pageUrl);
+  return {
+    imageUrl: resolved.url,
+    imageBuffer: image.buffer,
+    imageMime: image.mime,
+    pageUrl: resolved.pageUrl,
+    name: resolved.resolvedName,
+    source: 'ZeroZero CDN'
+  };
 }
 
 async function resolveWikidata(team) {
