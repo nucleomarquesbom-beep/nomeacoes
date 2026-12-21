@@ -2771,8 +2771,8 @@ function renderMissing(items) {
                 ${escapeHtml(x.key)}
               </span>
 
-              \${x.type === 'escudo' && state.assets.get('shieldLink:' + getTeamKey(normalizedTeamForShield(x.key)))?.url
-                ? \`<a class="shieldDownloadLink" href="\${escapeHtml(state.assets.get('shieldLink:' + getTeamKey(normalizedTeamForShield(x.key))).url)}" target="_blank" rel="noopener noreferrer">Abrir / descarregar escudo no ZeroZero</a>\`
+              ${x.type === 'escudo' && state.assets.get('shieldLink:' + getTeamKey(normalizedTeamForShield(x.key)))?.url
+                ? `<a class="shieldDownloadLink" href="${escapeHtml(state.assets.get('shieldLink:' + getTeamKey(normalizedTeamForShield(x.key))).url)}" target="_blank" rel="noopener noreferrer" download>Descarregar escudo no ZeroZero</a>`
                 : x.type === 'escudo'
                   ? '<small class="shieldLinkUnavailable">Link do ZeroZero não encontrado automaticamente.</small>'
                   : ''}
