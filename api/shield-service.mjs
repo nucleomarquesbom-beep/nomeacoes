@@ -55,12 +55,17 @@ async function findLocal(team) {
   // URLs de escudos verificadas na base local evitam scraping em tempo real.
   if (club?.zerozeroLogo) {
     const pageUrl = club.zerozero || ZEROZERO;
-    const image = await downloadImage(club.zerozeroLogo, pageUrl);
-    return {
-      imageDataUrl: 'data:' + image.mime + ';base64,' + image.buffer.toString('base64'),
-      source: 'Biblioteca local (CDN ZeroZero)',
-      name: club.nome || team
-    };
+    try {
+      const image = await downloadImage(club.zerozeroLogo, pageUrl);
+      return {
+        imageDataUrl: 'data:' + image.mime + ';base64,' + image.buffer.toString('base64'),
+        source: 'Biblioteca local (CDN ZeroZero)',
+        name: club.nome || team
+      };
+    } catch (error) {
+      // Um URL conhecido não deve impedir as alternativas locais e externas.
+      console.warn('[ESCUDO] URL ZeroZero do catálogo indisponível:', error.message);
+    }
   }
 
   const directory = path.join(process.cwd(), 'public', 'escudos');
@@ -255,37 +260,200 @@ async function resolveWikidata(team) {
   throw new Error('WIKIDATA_CLUB_LOGO_NOT_FOUND');
 }
 
-async function resolveGoogleImage(team) {
-  const lookupName = clean(teamLookupName(team));
-  const query = lookupName + ' futebol clube escudo logo';
-  const searchUrl = 'https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(query);
-  const html = await fetchText(searchUrl, 10000);
-  const images = imageCandidates(html, searchUrl, lookupName);
-  const candidates = images.filter(item => {
+function isZeroZeroImageResult(item) {
+  const values = [item?.original, item?.link, item?.source].filter(Boolean);
+  return values.some(value => {
     try {
-      const host = new URL(item.url).hostname;
-      return /(^|\.)gstatic\.com$/i.test(host) || /googleusercontent\.com$/i.test(host);
+      const url = new URL(/^https?:\\/\\//i.test(String(value)) ? value : 'https://' + value);
+      return /(?:^|\\.)staticzz\\.com$/i.test(url.hostname) ||
+        (/(?:^|\\.)zerozero\\.pt$/i.test(url.hostname) && /\\/img\\/logos\\/equipas\\//i.test(url.pathname));
     } catch { return false; }
-  }).sort((x, y) => y.score - x.score);
+  });
+}
 
-  for (const candidate of candidates.slice(0, 8)) {
-    try {
-      const image = await downloadImage(candidate.url, searchUrl);
-      if (image.buffer.length < 1000) continue;
-      return { imageUrl: candidate.url, pageUrl: searchUrl, name: lookupName, source: 'Google Images' };
-    } catch (error) {
-      console.warn('[GOOGLE IMAGES] imagem rejeitada:', error.message);
+async function perceptualHash(buffer) {
+  const sharp = (await import('sharp')).default;
+  const { data } = await sharp(buffer).rotate()
+    .resize(32, 32, { fit: 'contain', background: '#ffffff' })
+    .flatten({ background: '#ffffff' }).greyscale().raw()
+    .toBuffer({ resolveWithObject: true });
+  const n = 32, values = [];
+  for (let v = 0; v < 8; v++) {
+    for (let u = 0; u < 8; u++) {
+      let sum = 0;
+      for (let y = 0; y < n; y++) {
+        const cy = Math.cos(((2 * y + 1) * v * Math.PI) / (2 * n));
+        for (let x = 0; x < n; x++) {
+          const cx = Math.cos(((2 * x + 1) * u * Math.PI) / (2 * n));
+          sum += data[y * n + x] * cx * cy;
+        }
+      }
+      values.push(sum);
     }
   }
-  throw new Error('GOOGLE_IMAGE_NOT_FOUND');
+  const sorted = values.slice(1).sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  let hash = 0n;
+  values.forEach((value, index) => {
+    if (value > median) hash |= 1n << BigInt(index);
+  });
+  return hash;
+}
+
+function hashDistance(a, b) {
+  let value = a ^ b, count = 0;
+  while (value) { count++; value &= value - 1n; }
+  return count;
+}
+
+async function resolveGoogleImage(team) {
+  const apiKey = process.env.SERPAPI_KEY;
+  if (!apiKey) throw new Error('SERPAPI_KEY_NOT_CONFIGURED');
+
+  const lookupName = clean(teamLookupName(team));
+  if (!lookupName) throw new Error('GOOGLE_EMPTY_TEAM_NAME');
+
+  const endpoint = new URL('https://serpapi.com/search.json');
+  endpoint.searchParams.set('engine', 'google_images');
+  endpoint.searchParams.set('q', lookupName + ' futebol clube escudo zerozero');
+  endpoint.searchParams.set('api_key', apiKey);
+  endpoint.searchParams.set('hl', 'pt');
+  endpoint.searchParams.set('gl', 'pt');
+  endpoint.searchParams.set('safe', 'active');
+
+  const response = await fetch(endpoint, { signal: AbortSignal.timeout(18000) });
+  if (!response.ok) throw new Error('GOOGLE_IMAGES_API_HTTP_' + response.status);
+  const payload = await response.json();
+  if (payload.error) throw new Error('GOOGLE_IMAGES_API: ' + String(payload.error).slice(0, 180));
+
+  const results = (payload.images_results || []).filter(item =>
+    item && typeof item.original === 'string' && /^https:\\/\\//i.test(item.original)
+  ).slice(0, 30);
+
+  const zeroZeroResult = results.find(isZeroZeroImageResult);
+  if (!zeroZeroResult) throw new Error('GOOGLE_ZEROZERO_REFERENCE_NOT_FOUND');
+
+  let reference = null;
+  let referenceUrl = zeroZeroResult.original;
+  try {
+    reference = await downloadImage(referenceUrl, zeroZeroResult.link || ZEROZERO);
+  } catch (error) {
+    console.warn('[GOOGLE IMAGES] imagem direta ZeroZero indisponível:', error.message);
+    if (zeroZeroResult.thumbnail) {
+      referenceUrl = zeroZeroResult.thumbnail;
+      reference = await downloadImage(referenceUrl, 'https://serpapi.com/');
+    }
+  }
+
+  const referenceHash = await perceptualHash(reference.buffer);
+  const alternatives = results.filter(item =>
+    item !== zeroZeroResult && item.original !== zeroZeroResult.original &&
+    !isZeroZeroImageResult(item)
+  ).slice(0, 8);
+
+  const comparisons = await Promise.all(alternatives.map(async item => {
+    try {
+      const image = await downloadImage(item.original, item.link || 'https://www.google.com/');
+      const distance = hashDistance(referenceHash, await perceptualHash(image.buffer));
+      return { item, image, distance };
+    } catch (error) {
+      console.warn('[GOOGLE IMAGES] candidato rejeitado:', error.message);
+      return null;
+    }
+  }));
+
+  const best = comparisons.filter(Boolean).sort((a, b) => a.distance - b.distance)[0];
+  if (!best || best.distance > 12) {
+    // Se o original ZeroZero está acessível, pode ser usado diretamente.
+    if (!/serpapi\\.com/i.test(referenceUrl)) {
+      return {
+        imageUrl: referenceUrl, imageBuffer: reference.buffer, imageMime: reference.mime,
+        pageUrl: zeroZeroResult.link || ZEROZERO, name: lookupName,
+        source: 'Google Imagens: escudo ZeroZero confirmado', comparisonDistance: best?.distance ?? null
+      };
+    }
+    throw new Error('GOOGLE_ZEROZERO_VISUAL_MATCH_NOT_CONFIRMED');
+  }
+
+  // Preferimos o próprio ficheiro ZeroZero quando está acessível; caso contrário,
+  // usamos a imagem alternativa cuja semelhança visual foi confirmada.
+  const selected = /serpapi\\.com/i.test(referenceUrl) ? best : null;
+  const image = selected?.image || reference;
+  return {
+    imageUrl: selected?.item.original || referenceUrl,
+    imageBuffer: image.buffer, imageMime: image.mime,
+    pageUrl: selected?.item.link || zeroZeroResult.link || ZEROZERO,
+    name: lookupName,
+    source: selected ? 'Google Imagens: comparação visual com ZeroZero' : 'Google Imagens: escudo ZeroZero confirmado',
+    comparisonDistance: best.distance
+  };
+}
+
+
+async function persistShieldToGitHub(team, image) {
+  const token = process.env.GITHUB_TOKEN;
+  const repo = process.env.GITHUB_REPO;
+  const branch = process.env.GITHUB_BRANCH || 'main';
+  if (!token || !repo || !image?.buffer?.length) return { saved: false, reason: 'GITHUB_STORAGE_NOT_CONFIGURED' };
+
+  const extension = image.mime === 'image/jpeg' ? 'jpg' :
+    image.mime === 'image/webp' ? 'webp' : image.mime === 'image/svg+xml' ? 'svg' : 'png';
+  const baseName = clean(teamLookupName(team)).normalize('NFD')
+    .replace(/[\\u0300-\\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9 _.-]/g, '')
+    .replace(/\\s+/g, ' ').trim().slice(0, 90);
+  if (!baseName) return { saved: false, reason: 'INVALID_TEAM_FILENAME' };
+
+  const filePath = 'public/escudos/' + baseName + '.' + extension;
+  const apiUrl = 'https://api.github.com/repos/' + repo + '/contents/' +
+    filePath.split('/').map(encodeURIComponent).join('/');
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    Authorization: 'Bearer ' + token,
+    'X-GitHub-Api-Version': '2022-11-28',
+    'Content-Type': 'application/json'
+  };
+
+  try {
+    let sha;
+    const current = await fetch(apiUrl + '?ref=' + encodeURIComponent(branch), {
+      headers, signal: AbortSignal.timeout(10000)
+    });
+    if (current.ok) sha = (await current.json()).sha;
+    else if (current.status !== 404) throw new Error('GITHUB_READ_HTTP_' + current.status);
+
+    const put = await fetch(apiUrl, {
+      method: 'PUT', headers, signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        message: 'Guardar escudo automaticamente: ' + baseName,
+        content: image.buffer.toString('base64'),
+        branch,
+        ...(sha ? { sha } : {})
+      })
+    });
+    if (!put.ok) {
+      const detail = await put.text().catch(() => '');
+      throw new Error('GITHUB_WRITE_HTTP_' + put.status + ': ' + detail.slice(0, 160));
+    }
+    const result = await put.json();
+    return { saved: true, path: filePath, commit: result?.commit?.sha || null };
+  } catch (error) {
+    console.warn('[ESCUDO] não foi possível persistir na biblioteca GitHub:', error.message);
+    return { saved: false, reason: error.message };
+  }
 }
 
 async function downloadImage(url, referer) {
-  const response = await fetch(url, { redirect: 'follow', headers: { 'User-Agent': UA, Referer: referer || FPF, Accept: 'image/*,*/*;q=0.8' } });
+  const parsed = new URL(url);
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('IMAGE_URL_PROTOCOL_INVALID');
+  const response = await fetch(parsed.href, {
+    redirect: 'follow', signal: AbortSignal.timeout(12000),
+    headers: { 'User-Agent': UA, Referer: referer || FPF, Accept: 'image/*,*/*;q=0.8' }
+  });
   if (!response.ok) throw new Error('IMAGE_HTTP_' + response.status);
   const mime = (response.headers.get('content-type') || '').split(';')[0].toLowerCase();
   const buffer = Buffer.from(await response.arrayBuffer());
-  if (!mime.startsWith('image/') || !buffer.length) throw new Error('IMAGE_INVALID');
+  if (!mime.startsWith('image/') || !buffer.length || buffer.length > 5 * 1024 * 1024) throw new Error('IMAGE_INVALID_OR_TOO_LARGE');
   return { mime, buffer };
 }
 async function resolveShieldNow(team) {
@@ -299,7 +467,7 @@ async function resolveShieldNow(team) {
   };
 
   const attempts = [
-    ['ZeroZero', () => resolveZeroZero(requested)],
+    ['Google Images / ZeroZero', () => resolveGoogleImage(requested)],
     ['Wikidata/Wikimedia', () => resolveWikidata(requested)],
     ['FPF', () => resolveFpf(requested)]
   ];
@@ -313,10 +481,15 @@ async function resolveShieldNow(team) {
       if (!image.mime.startsWith('image/') || image.buffer.length < 500) {
         throw new Error('IMAGE_VALIDATION_FAILED');
       }
+      const source = resolved.source || provider;
+      const persistence = await persistShieldToGitHub(requested, image);
       return {
         ok: true, team: requested, resolvedName: resolved.name,
         imageDataUrl: `data:${image.mime};base64,${image.buffer.toString('base64')}`,
-        source: resolved.source || provider, pageUrl: resolved.pageUrl, cached: false
+        source, pageUrl: resolved.pageUrl, cached: false,
+        librarySaved: persistence.saved,
+        libraryPath: persistence.path || null,
+        comparisonDistance: resolved.comparisonDistance ?? null
       };
     } catch (error) {
       failures.push(provider + ': ' + (error?.message || 'falha'));
