@@ -205,49 +205,37 @@ function zeroZeroTeamId(pageUrl) {
 }
 
 export async function findZeroZeroShieldLink(team) {
+  // 1. Normalização central remove SAD, SDUQ, OAF e B do nome de pesquisa.
   const lookupName = clean(teamLookupName(team));
   if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
 
+  // 2. Pesquisa a equipa no ZeroZero.
   const searchUrl = ZEROZERO + '/pesquisa?search_txt=' + encodeURIComponent(lookupName);
   const html = await fetchText(searchUrl, 12000);
-  const links = extractLinks(html, ZEROZERO, /./).filter(item => {
-    try {
-      const parts = new URL(item.url).pathname.split('/').filter(Boolean);
-      return parts.some(part => ['equipa', 'team', 'team_club'].includes(part.toLowerCase()));
-    } catch {
-      return false;
-    }
-  });
+  const links = extractLinks(html, ZEROZERO, /\/equipa\/[^/?#]+\/\d+\/?(?:[?#].*)?$/i);
 
+  // 3. Extrai o ID numérico do último segmento da página da equipa.
+  const wanted = normalize(lookupName);
   const candidates = links.map(item => {
     const id = zeroZeroTeamId(item.url);
     const slug = (() => {
       try {
         const parts = new URL(item.url).pathname.split('/').filter(Boolean);
         return decodeURIComponent(parts.at(-2) || '').replace(/-/g, ' ');
-      } catch {
-        return '';
-      }
+      } catch { return ''; }
     })();
-    return {
-      ...item,
-      id,
-      score: Math.max(scoreName(lookupName, item.name), scoreName(lookupName, slug))
-    };
-  }).filter(item => item.id && item.score >= 2000)
-    .sort((a, b) => b.score - a.score);
+    return { ...item, id, score: Math.max(scoreName(wanted, item.name), scoreName(wanted, slug)) };
+  }).filter(item => item.id).sort((a, b) => b.score - a.score);
 
-  if (!candidates.length) throw new Error('ZEROZERO_TEAM_NOT_FOUND');
+  if (!candidates.length) throw new Error('ZEROZERO_TEAM_PAGE_NOT_FOUND');
   const best = candidates[0];
+  if (best.score < 1500) throw new Error('ZEROZERO_TEAM_NAME_NOT_MATCHED');
 
-  return {
-    team: lookupName,
-    resolvedName: best.name || lookupName,
-    url: 'https://cdn-img.staticzz.com/img/logos/equipas/' + best.id + '_imgbank.png',
-    pageUrl: best.url,
-    source: 'ZeroZero CDN',
-    zeroZeroId: best.id
-  };
+  // 4. Constrói o URL do escudo com o ID da página.
+  const imageUrl = 'https://cdn-img.staticzz.com/img/logos/equipas/' + best.id + '_imgbank.png';
+
+  // 5. Devolve o link; a descarga é feita pelo utilizador, não pelo servidor.
+  return { team: lookupName, resolvedName: best.name || lookupName, url: imageUrl, pageUrl: best.url, source: 'ZeroZero CDN', zeroZeroId: best.id };
 }
 
 async function resolveZeroZero(team) {
