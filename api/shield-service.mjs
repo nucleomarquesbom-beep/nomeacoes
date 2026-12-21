@@ -198,10 +198,56 @@ function zeroZeroTeamId(pageUrl) {
   try {
     const parts = new URL(pageUrl).pathname.split('/').filter(Boolean);
     const id = parts.at(-1) || '';
-    return /^\\d+$/.test(id) ? id : null;
+    return /^\d+$/.test(id) ? id : null;
   } catch {
     return null;
   }
+}
+
+export async function findZeroZeroShieldLink(team) {
+  const lookupName = clean(teamLookupName(team));
+  if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
+
+  const searchUrl = ZEROZERO + '/pesquisa?search_txt=' + encodeURIComponent(lookupName);
+  const html = await fetchText(searchUrl, 12000);
+  const links = extractLinks(html, ZEROZERO, /./).filter(item => {
+    try {
+      const parts = new URL(item.url).pathname.split('/').filter(Boolean);
+      return parts.some(part => ['equipa', 'team', 'team_club'].includes(part.toLowerCase()));
+    } catch {
+      return false;
+    }
+  });
+
+  const candidates = links.map(item => {
+    const id = zeroZeroTeamId(item.url);
+    const slug = (() => {
+      try {
+        const parts = new URL(item.url).pathname.split('/').filter(Boolean);
+        return decodeURIComponent(parts.at(-2) || '').replace(/-/g, ' ');
+      } catch {
+        return '';
+      }
+    })();
+    return {
+      ...item,
+      id,
+      score: Math.max(scoreName(lookupName, item.name), scoreName(lookupName, slug))
+    };
+  }).filter(item => item.id && item.score >= 2000)
+    .sort((a, b) => b.score - a.score);
+
+  if (!candidates.length) throw new Error('ZEROZERO_TEAM_NOT_FOUND');
+  const best = candidates[0];
+
+  return {
+    team: lookupName,
+    resolvedName: best.name || lookupName,
+    url: 'https://cdn-img.staticzz.com/img/logos/equipas/' + best.id + '_imgbank.png',
+    pageUrl: best.url,
+    source: 'ZeroZero CDN',
+    zeroZeroId: best.id
+  };
 }
 
 async function resolveZeroZero(team) {
