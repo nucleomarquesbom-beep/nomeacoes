@@ -989,48 +989,46 @@ async function prefetchShields(games) {
     )
   );
 
-  // Depois: apenas os que realmente não existem localmente.
-  const missingTeams = uniqueTeams.filter(
-    team => {
-      const searchName = normalizedTeamForShield(team);
-      return searchName &&
-        !state.assets.has(
-          's:' + getTeamKey(searchName)
-        );
+  // Para escudos em falta, procura apenas o URL público.
+  // O utilizador abre o link, descarrega a imagem e carrega-a manualmente.
+  const missingTeams = uniqueTeams.filter(team => {
+    const searchName = normalizedTeamForShield(team);
+    return searchName && !state.assets.has('s:' + getTeamKey(searchName));
+  });
+
+  const linkResults = await Promise.all(missingTeams.map(async team => {
+    const searchName = normalizedTeamForShield(team);
+    const key = getTeamKey(searchName);
+    try {
+      const response = await fetch('/api/escudo-link?team=' + encodeURIComponent(searchName), {
+        headers: { 'Accept': 'application/json' },
+        cache: 'no-store'
+      });
+      if (!response.ok) throw new Error('HTTP_' + response.status);
+      const data = await response.json();
+      if (!data?.url) throw new Error('LINK_NOT_FOUND');
+      state.assets.set('shieldLink:' + key, data);
+      return { team, ok: true };
+    } catch (error) {
+      state.assets.set('shieldLinkError:' + key, error?.message || 'LINK_NOT_FOUND');
+      return { team, ok: false, reason: error?.message || 'LINK_NOT_FOUND' };
     }
-  );
+  }));
 
-  await Promise.all(
-    missingTeams.map(team =>
-      searchRemoteShield(team)
-    )
-  );
+  const found = uniqueTeams.filter(team => {
+    const searchName = normalizedTeamForShield(team);
+    return searchName && state.assets.has('s:' + getTeamKey(searchName));
+  }).length;
 
-  const found = uniqueTeams.filter(
-    team => {
-      const searchName = normalizedTeamForShield(team);
-      return searchName &&
-        state.assets.has(
-          's:' + getTeamKey(searchName)
-        );
-    }
-  ).length;
-
-  const localFound =
-    uniqueTeams.length - missingTeams.length;
-
-  const failures = uniqueTeams
-    .filter(team => !state.assets.has('s:' + getTeamKey(normalizedTeamForShield(team))))
-    .map(team => ({
-      team,
-      reason: state.assets.get('shieldError:' + getTeamKey(normalizedTeamForShield(team))) || 'NO_RESULT'
-    }));
+  const localFound = uniqueTeams.length - missingTeams.length;
+  const failures = linkResults.filter(x => !x.ok);
 
   return {
     total: uniqueTeams.length,
     found,
     local: localFound,
-    online: Math.max(0, found - localFound),
+    online: 0,
+    linksFound: linkResults.filter(x => x.ok).length,
     failures,
     seconds: (performance.now() - started) / 1000
   };
@@ -2709,7 +2707,7 @@ async function checkAssets(games) {
     );
 
   if (blocking.length) {
-    renderMissing(blocking);
+    renderMissing(unique);
     return false;
   }
 
@@ -2751,8 +2749,9 @@ function renderMissing(items) {
       <h3>Faltam ficheiros antes de gerar</h3>
 
       <p>
-        O gerador bloqueia a criação para não sair
-        uma publicação incompleta.
+        Para cada escudo em falta, abre o link do ZeroZero,
+        descarrega a imagem e seleciona-a no campo abaixo.
+        A aplicação não descarrega escudos automaticamente.
       </p>
 
       ${unique
@@ -2772,10 +2771,15 @@ function renderMissing(items) {
                 ${escapeHtml(x.key)}
               </span>
 
+              \${x.type === 'escudo' && state.assets.get('shieldLink:' + getTeamKey(normalizedTeamForShield(x.key)))?.url
+                ? \`<a class="shieldDownloadLink" href="\${escapeHtml(state.assets.get('shieldLink:' + getTeamKey(normalizedTeamForShield(x.key))).url)}" target="_blank" rel="noopener noreferrer">Abrir / descarregar escudo no ZeroZero</a>\`
+                : x.type === 'escudo'
+                  ? '<small class="shieldLinkUnavailable">Link do ZeroZero não encontrado automaticamente.</small>'
+                  : ''}
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
-                data-key="${escapeHtml(
+                data-key="\${escapeHtml(
                   x.type + '|' + x.key
                 )}"
               >
@@ -3038,9 +3042,9 @@ async function analyze() {
     } else {
       setStatus(
         `Pronto: ${state.games.length} jogo(s), ` +
-        `${result.found}/${result.total} escudos preparados. ` +
+        `${result.found}/${result.total} escudos encontrados na biblioteca. ` +
         `Local: ${result.local}. ` +
-        `Online: ${result.online}. ` +
+        `Links ZeroZero: ${result.linksFound || 0}. ` +
         `Tempo: ${result.seconds.toFixed(1)} s.` +
         (result.failures?.length
           ? ' Falhas: ' + result.failures.map(x => `${x.team} [${x.reason}]`).join('; ')
