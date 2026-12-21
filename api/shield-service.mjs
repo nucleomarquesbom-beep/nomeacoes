@@ -244,14 +244,13 @@ export async function findZeroZeroShieldLink(team) {
 }
 
 async function resolveZeroZero(team) {
-  // Pesquisa normal no ZeroZero. Não tenta contornar respostas 403/429:
-  // se o site recusar o pedido, o fluxo passa às fontes alternativas.
+  // Pesquisa a equipa no ZeroZero através da página pública de pesquisa.
   const lookupName = clean(teamLookupName(team));
   if (!lookupName) throw new Error('ZEROZERO_EMPTY_TEAM_NAME');
 
   const searchUrl = ZEROZERO + '/pesquisa?search_txt=' + encodeURIComponent(lookupName);
-  const html = await fetchText(searchUrl, 12000);
-  const links = extractLinks(html, ZEROZERO, /\\/(?:equipa|team|team_club)\\//i);
+  const searchHtml = await fetchText(searchUrl, 12000);
+  const links = extractLinks(searchHtml, ZEROZERO, /\\/equipa\\/[^/?#]+\\/\\d+\\/?(?:[?#].*)?$/i);
 
   const candidates = links.map(item => {
     const id = zeroZeroTeamId(item.url);
@@ -259,31 +258,43 @@ async function resolveZeroZero(team) {
       try {
         const parts = new URL(item.url).pathname.split('/').filter(Boolean);
         return decodeURIComponent(parts.at(-2) || '').replace(/-/g, ' ');
-      } catch {
-        return '';
-      }
+      } catch { return ''; }
     })();
     return {
       ...item,
       id,
       score: Math.max(scoreName(lookupName, item.name), scoreName(lookupName, slug))
     };
-  }).filter(item => item.id && item.score >= 2000)
+  }).filter(item => item.id && item.score >= 1500)
     .sort((a, b) => b.score - a.score);
 
   if (!candidates.length) throw new Error('ZEROZERO_TEAM_NOT_FOUND');
 
   const failures = [];
   for (const candidate of candidates.slice(0, 5)) {
-    // Regra validada: o ID no final do URL da equipa é também o ID do
-    // ficheiro de emblema no CDN público do ZeroZero.
-    const imageUrl = 'https://cdn-img.staticzz.com/img/logos/equipas/' +
-      candidate.id + '_imgbank.png';
     try {
-      const image = await downloadImage(imageUrl, candidate.url);
+      // Abre a página da equipa e recolhe o URL integral publicado pelo ZeroZero.
+      // Assim preserva sufixos como _imgbank_1682589747.png.
+      const teamHtml = await fetchText(candidate.url, 12000);
+      const logoCandidates = zeroZeroLogoUrls(teamHtml, candidate.url, candidate.url)
+        .filter(item => {
+          try {
+            const parsed = new URL(item.url);
+            const filename = parsed.pathname.split('/').pop() || '';
+            return parsed.hostname === 'cdn-img.staticzz.com' &&
+              new RegExp('^' + candidate.id + '_imgbank(?:_\\\\d+)?\\\\.(?:png|jpe?g|webp|svg)$', 'i').test(filename);
+          } catch { return false; }
+        });
+
+      const logo = logoCandidates[0];
+      if (!logo) throw new Error('ZEROZERO_SHIELD_URL_NOT_PRESENT_ON_TEAM_PAGE');
+
+      // Download automático do URL público exato, sem construir nomes de ficheiro.
+      const image = await downloadImage(logo.url, candidate.url);
       if (image.buffer.length < 500) throw new Error('IMAGE_TOO_SMALL');
+
       return {
-        imageUrl,
+        imageUrl: logo.url,
         imageBuffer: image.buffer,
         imageMime: image.mime,
         pageUrl: candidate.url,
