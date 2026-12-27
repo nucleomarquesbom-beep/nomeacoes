@@ -1,39 +1,8 @@
 {
-  "versao": 3,
-  "geradoEm": "2026-12-20",
-  "fonteIdentificacao": "FPF/ZeroZero",
-  "fonteEscudo": "ZeroZero CDN (URLs verificadas)",
-  "total": 3,
-  "clubes": [
-    {
-      "nome": "FC Alverca",
-      "aliases": [
-        "Futebol Clube de Alverca",
-        "FC ALVERCA SAD",
-        "FC ALVERCA SDUQ"
-      ],
-      "zerozero": "https://www.zerozero.pt/equipa/fc-alverca/1",
-      "zerozeroLogo": "https://cdn-img.staticzz.com/img/logos/equipas/1_imgbank_1682589747.png"
-    },
-    {
-      "nome": "SC Braga",
-      "aliases": [
-        "Sporting Clube de Braga",
-        "SC BRAGA SAD",
-        "SC BRAGA B"
-      ],
-      "zerozero": "https://www.zerozero.pt/equipa/sc-braga",
-      "zerozeroLogo": "https://www.zerozero.pt/img/logos/equipas/15_imgbank_1795432086.png"
-    },
-    {
-      "nome": "Leões Porto Salvo",
-      "aliases": [
-        "CR Leões Porto Salvo",
-        "CR LEOES PORTO SALVO",
-        "Clube Recreativo Leões de Porto Salvo"
-      ],
-      "zerozero": "https://www.zerozero.pt/equipa/leoes-porto-salvo/14914",
-      "zerozeroLogo": "https://cdn-img.staticzz.com/img/logos/equipas/14914_imgbank_1700050459.png"
-    }
-  ]
+  "versao": 2,
+  "geradoEm": "2026-12-27T10:38:24.072Z",
+  "fonteIdentificacao": "FPF",
+  "fonteEscudo": "ZeroZero",
+  "total": 0,
+  "clubes": []
 }
